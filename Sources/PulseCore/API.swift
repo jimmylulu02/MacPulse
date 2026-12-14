@@ -223,9 +223,15 @@ public final class SystemMonitor: @unchecked Sendable {
 
 public enum ProcessControl {
     /// 结束进程：force=false 发 SIGTERM，true 发 SIGKILL。
-    /// 拒绝 pid <= 1、本进程，以及不属于当前用户的进程；成功发送信号返回 true。
+    /// 拒绝 pid <= 1、本进程、不属于当前用户的进程，以及会话关键进程（见 isCritical）；成功发送信号返回 true。
     public static func terminate(pid: Int32, force: Bool) -> Bool {
         ProcessSampler.terminate(pid: pid, force: force)
+    }
+
+    /// 结束后会让整个登录会话退出的进程（例如 loginwindow），界面不提供退出操作，terminate 也拒绝。
+    public static func isCritical(executablePath: String?) -> Bool {
+        guard let path = executablePath else { return false }
+        return ProcessSampler.criticalExecutables.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 }
 

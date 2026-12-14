@@ -57,10 +57,18 @@ final class ProcessSampler {
         }
     }
 
+    /// 结束了会注销整个图形会话的程序。
+    static let criticalExecutables = [
+        "/System/Library/CoreServices/loginwindow.app",
+        "/sbin/launchd",
+    ]
+
     static func terminate(pid: Int32, force: Bool) -> Bool {
         guard pid > 1, pid != getpid(), bsdInfo(pid)?.pbi_uid == getuid() else { return false }
+        guard !ProcessControl.isCritical(executablePath: executablePath(pid)) else { return false }
         return kill(pid, force ? SIGKILL : SIGTERM) == 0
     }
+
 
     private struct Usage {
         let cpuTicks: UInt64

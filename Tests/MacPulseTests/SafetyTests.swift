@@ -33,7 +33,7 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     #expect(UninstallerModel.isExclusive(leftover("\(lib)/Caches/com.vendor.editor"), to: a))
     #expect(UninstallerModel.isExclusive(leftover("\(lib)/Preferences/com.vendor.editor.plist"), to: a))
     #expect(UninstallerModel.isExclusive(leftover("\(lib)/Saved Application State/com.vendor.editor.savedState"), to: a))
-    #expect(UninstallerModel.isExclusive(leftover("\(lib)/Group Containers/ABCDE12345.com.vendor.editor"), to: a))
+    #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Group Containers/ABCDE12345.com.vendor.editor"), to: a))
     #expect(UninstallerModel.isExclusive(leftover("\(lib)/Preferences/ByHost/com.vendor.editor.5A13A542-57FC-6A0D-8303-ABCDEF012345.plist"), to: a))
     // 前缀变体、按名字匹配的都要用户自己勾
     #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Caches/com.vendor.editor.helper"), to: a))

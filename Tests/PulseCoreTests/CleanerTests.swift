@@ -174,3 +174,23 @@ private func cleaningBundle(_ path: String, under root: URL, id: String) throws 
     try data.write(to: contents.appendingPathComponent("Info.plist"))
     return app
 }
+
+@Test func irregularPathsAreRefusedBeforeAnyCheck() async throws {
+    let fixture = try CleaningFixture()
+    defer { fixture.cleanUp() }
+    let home = fixture.home
+    let important = try fixture.file("important.txt")
+    try FileManager.default.createDirectory(at: home.appendingPathComponent("Library/Keychains/sub"), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("link"),
+                                               withDestinationURL: home.appendingPathComponent("Library/Keychains/sub"))
+    let dotdot = URL(fileURLWithPath: home.path + "/link/../important.txt")
+    let nul = URL(fileURLWithPath: home.path + "/.ssh\u{0}x")
+    let dot = URL(fileURLWithPath: home.path + "/./important.txt")
+    #expect(Cleaner.refusalReason(for: dotdot, home: home) != nil)
+    #expect(Cleaner.refusalReason(for: nul, home: home) != nil)
+    #expect(Cleaner.refusalReason(for: dot, home: home) != nil)
+    let result = await Cleaner.remove([dotdot, nul, dot], mode: .deletePermanently, home: home)
+    #expect(result.removed.isEmpty)
+    #expect(result.failures.count == 3)
+    #expect(FileManager.default.fileExists(atPath: important.path))
+}

@@ -36,7 +36,8 @@ enum SecurityChecks {
 
         func read() async -> Bool? {
             let result = await command.run(timeout: 5, englishOutput: true)
-            return result.succeeded ? parse(result.output) : nil
+            // spctl 在评估关闭时退出码是 1，但输出仍是明确的「assessments disabled」，所以不论成败都解析输出。
+            return parse(result.output)
         }
     }
 

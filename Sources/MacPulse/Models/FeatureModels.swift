@@ -377,7 +377,8 @@ final class UninstallerModel {
         let base = baseName(item.url)
         if base == id { return true }
         let parent = item.url.deletingLastPathComponent().lastPathComponent
-        if parent == "Group Containers" { return base.hasSuffix("." + id) }
+        // 共享容器可能被同一开发商的其他应用一起用，不默认勾
+        if parent == "Group Containers" { return false }
         if parent == "ByHost", base.hasPrefix(id + ".") {
             // ByHost 偏好设置名字是「bundle id.硬件 UUID」
             let rest = base.dropFirst(id.count + 1)

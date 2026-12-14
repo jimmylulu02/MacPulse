@@ -28,9 +28,20 @@ enum CleanerImplementation {
         applications: URL = URL(fileURLWithPath: "/Applications")
     ) -> String? {
         guard url.isFileURL, home.isFileURL else { return outsideReason }
+        if let reason = irregularPathReason(url) { return reason }
         let home = FileTree.resolvedURL(home)
         let applications = FileTree.resolvedURL(applications)
         return refusalReason(forEntry: FileTree.entryURL(url), home: home, applications: applications)
+    }
+
+    /// 含「..」「.」或空字节的路径一律拒绝：词法折叠「..」和系统按符号链接解析的结果可能不同，
+    /// 空字节会让 C 函数截断路径、和名单比对的不是同一个东西。扫描结果里不会出现这种路径。
+    static func irregularPathReason(_ url: URL) -> String? {
+        let path = url.path
+        if path.utf8.contains(0) || url.pathComponents.contains(where: { $0 == ".." || $0 == "." }) {
+            return tr("路径不规范，已拒绝", "Irregular path, refused")
+        }
+        return nil
     }
 
     private static func refusalReason(forEntry url: URL, home: URL, applications: URL) -> String? {
@@ -102,7 +113,7 @@ enum CleanerImplementation {
             for url in urls {
                 let entry = FileTree.entryURL(url)
                 let reason = url.isFileURL && home.isFileURL
-                    ? refusalReason(forEntry: entry, home: canonicalHome, applications: applications)
+                    ? (irregularPathReason(url) ?? refusalReason(forEntry: entry, home: canonicalHome, applications: applications))
                     : outsideReason
                 if let reason {
                     result.failures.append(RemovalFailure(url: url, reason: reason))

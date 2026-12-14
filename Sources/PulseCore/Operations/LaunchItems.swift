@@ -48,7 +48,12 @@ enum LaunchItems {
         // 配置文件必须真的在当前用户的 ~/Library/LaunchAgents 里（解析符号链接后）。
         let agents = canonicalPath(FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true))
-        guard canonicalPath(item.plistURL.deletingLastPathComponent()) == agents else {
+        guard canonicalPath(item.plistURL.deletingLastPathComponent()) == agents,
+              !isSymlink(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")),
+              item.plistURL.pathExtension.lowercased() == "plist",
+              isRegularFile(item.plistURL),
+              isValidLabel(item.label)
+        else {
             throw RemovalError.notUserAgent
         }
         // 只有正在运行的服务确实是从这个文件加载的才停止它；
@@ -63,6 +68,22 @@ enum LaunchItems {
         if let failure = result.failures.first {
             throw RemovalError.failed(failure.reason)
         }
+    }
+
+    /// launchd 的 Label 只允许常见字符；空串、斜杠、控制字符一律不认，免得拼出别的服务目标。
+    static func isValidLabel(_ label: String) -> Bool {
+        !label.isEmpty && label.count <= 255
+            && label.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) }
+    }
+
+    private static func isSymlink(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private static func isRegularFile(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
     }
 
     private static func canonicalPath(_ url: URL) -> String {

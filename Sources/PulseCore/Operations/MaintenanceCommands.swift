@@ -4,11 +4,11 @@ enum MaintenanceCommands {
     static func command(for task: MaintenanceTask) -> SystemCommand {
         switch task {
         case .flushDNS:
-            return administratorCommand("dscacheutil -flushcache; killall -HUP mDNSResponder")
+            return administratorCommand("/usr/bin/dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder")
         case .freeMemory:
-            return administratorCommand("purge")
+            return administratorCommand("/usr/sbin/purge")
         case .reindexSpotlight:
-            return administratorCommand("mdutil -E /")
+            return administratorCommand("/usr/bin/mdutil -E /")
         case .rebuildLaunchServices:
             let framework = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks"
             let support = framework + "/LaunchServices.framework/Versions/A/Support"

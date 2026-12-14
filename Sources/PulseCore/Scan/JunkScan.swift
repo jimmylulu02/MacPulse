@@ -30,7 +30,7 @@ struct JunkScan {
         }
     )
     private static let installerExtensions: Set<String> = ["dmg", "pkg", "mpkg", "xip"]
-    private static let typeKeys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+    private static let typeKeys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isPackageKey]
     private static let itemKeys = typeKeys.union([
         .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey,
     ])
@@ -122,7 +122,8 @@ struct JunkScan {
             guard let values = metadata(entry, category: .installerFiles), values.isSymbolicLink != true else {
                 continue
             }
-            if values.isDirectory == true {
+            // .app、.mpkg 这类包当成一个整体，不进去翻里面的安装文件
+            if values.isDirectory == true, values.isPackage != true {
                 for child in children(of: entry, category: .installerFiles) {
                     guard !Task.isCancelled else { break }
                     guard Self.installerExtensions.contains(child.pathExtension.lowercased()),

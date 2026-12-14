@@ -122,9 +122,9 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
 
 @Test func maintenanceCommandArgumentsAndEscaping() {
     let expectedAdmin: [(MaintenanceTask, String)] = [
-        (.flushDNS, "dscacheutil -flushcache; killall -HUP mDNSResponder"),
-        (.freeMemory, "purge"),
-        (.reindexSpotlight, "mdutil -E /"),
+        (.flushDNS, "/usr/bin/dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder"),
+        (.freeMemory, "/usr/sbin/purge"),
+        (.reindexSpotlight, "/usr/bin/mdutil -E /"),
     ]
     for (task, shell) in expectedAdmin {
         let command = MaintenanceCommands.command(for: task)
@@ -149,4 +149,19 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
     let output = "gui/501/com.example.agent = {\n\tactive count = 1\n\tpath = /Users/me/Library/LaunchAgents/com.example.agent.plist\n\tstate = running\n\tendpoints = {\n\t\tpath = /tmp/other\n\t}\n}"
     #expect(LaunchItems.loadedPlistPath(fromLaunchctlPrint: output) == "/Users/me/Library/LaunchAgents/com.example.agent.plist")
     #expect(LaunchItems.loadedPlistPath(fromLaunchctlPrint: "Could not find service") == nil)
+}
+
+@Test func launchAgentLabelsAreValidatedBeforeBootout() {
+    #expect(LaunchItems.isValidLabel("com.adobe.ccxprocess"))
+    #expect(LaunchItems.isValidLabel("local.ccusage-web"))
+    #expect(!LaunchItems.isValidLabel(""))
+    #expect(!LaunchItems.isValidLabel("com.apple.Finder/../x"))
+    #expect(!LaunchItems.isValidLabel("a b"))
+    #expect(!LaunchItems.isValidLabel("bad\nlabel"))
+}
+
+@Test func sessionCriticalProcessesCannotBeTerminated() {
+    #expect(ProcessControl.isCritical(executablePath: "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"))
+    #expect(!ProcessControl.isCritical(executablePath: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"))
+    #expect(!ProcessControl.isCritical(executablePath: nil))
 }

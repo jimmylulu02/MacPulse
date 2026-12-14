@@ -218,7 +218,7 @@ struct MonitorView: View {
                         .menuIndicator(.hidden)
                         .frame(width: 28)
                         .accessibilityLabel(L("\(p.name) 的操作", "Actions for \(p.name)"))
-                        .disabled(p.user != NSUserName())
+                        .disabled(p.user != NSUserName() || ProcessControl.isCritical(executablePath: p.executablePath))
                     }
                 }
             }

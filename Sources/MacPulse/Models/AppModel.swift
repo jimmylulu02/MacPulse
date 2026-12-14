@@ -186,6 +186,8 @@ final class AppModel {
 
     /// 进程还是列表里那一个吗（防止 pid 被新进程复用）。
     private func stillSameProcess(_ p: ProcessSample) -> Bool {
+        // 结束了会注销整个会话的进程（loginwindow 等）一律不动
+        guard !ProcessControl.isCritical(executablePath: p.executablePath) else { return false }
         guard let expected = p.executablePath else { return true }
         var buf = [CChar](repeating: 0, count: 4096)
         let n = proc_pidpath(p.pid, &buf, UInt32(buf.count))
