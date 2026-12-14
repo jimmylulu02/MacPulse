@@ -19,8 +19,8 @@ enum CleanerImplementation {
     ].map { URL(fileURLWithPath: $0) }
     private static let protectedHomeContents = ["Library/Keychains", ".ssh", ".gnupg"]
 
-    private static let protectedReason = "这是受保护的系统或用户目录"
-    private static let outsideReason = "不在允许清理的范围内"
+    private static var protectedReason: String { tr("这是受保护的系统或用户目录", "This is a protected system or user folder") }
+    private static var outsideReason: String { tr("不在允许清理的范围内", "Outside the locations MacPulse may clean") }
 
     static func refusalReason(
         for url: URL,
@@ -36,7 +36,7 @@ enum CleanerImplementation {
     private static func refusalReason(forEntry url: URL, home: URL, applications: URL) -> String? {
         var metadata = stat()
         guard lstat(url.path, &metadata) == 0 else {
-            return errno == ENOENT || errno == ENOTDIR ? "文件不存在" : "无法检查文件"
+            return errno == ENOENT || errno == ENOTDIR ? tr("文件不存在", "File not found") : tr("无法检查文件", "Couldn’t inspect the file")
         }
 
         let path = url.pathComponents
@@ -73,7 +73,7 @@ enum CleanerImplementation {
            metadata.st_mode & S_IFMT == S_IFDIR {
             let bundleID = Bundle(url: url)?.bundleIdentifier
             if bundleID?.lowercased().hasPrefix("com.apple.") == true {
-                return "系统自带应用不能删除"
+                return tr("系统自带应用不能删除", "Apps that come with macOS can’t be removed")
             }
             if let bundleID, !bundleID.isEmpty { return nil }
         }
@@ -106,7 +106,7 @@ enum CleanerImplementation {
                     : outsideReason
                 if let reason {
                     result.failures.append(RemovalFailure(url: url, reason: reason))
-                    records.append(LogEntry(path: url.path, bytes: 0, result: "失败", reason: reason))
+                    records.append(LogEntry(path: url.path, bytes: 0, result: tr("失败", "failed"), reason: reason))
                     continue
                 }
 
@@ -114,7 +114,7 @@ enum CleanerImplementation {
                 do {
                     // Size calculation can take time. Check the deletion path again immediately before use.
                     guard FileTree.entryURL(url).path == entry.path else {
-                        throw RemovalError(reason: "文件路径已变化")
+                        throw RemovalError(reason: tr("文件路径已变化", "The file path changed"))
                     }
                     if let reason = refusalReason(forEntry: entry, home: canonicalHome, applications: applications) {
                         throw RemovalError(reason: reason)
@@ -127,11 +127,11 @@ enum CleanerImplementation {
                     }
                     result.removed.append(url)
                     result.freedBytes += bytes
-                    records.append(LogEntry(path: url.path, bytes: bytes, result: "成功", reason: nil))
+                    records.append(LogEntry(path: url.path, bytes: bytes, result: tr("成功", "succeeded"), reason: nil))
                 } catch {
                     let reason = (error as? RemovalError)?.reason ?? removalReason(for: error, mode: mode)
                     result.failures.append(RemovalFailure(url: url, reason: reason))
-                    records.append(LogEntry(path: url.path, bytes: bytes, result: "失败", reason: reason))
+                    records.append(LogEntry(path: url.path, bytes: bytes, result: tr("失败", "failed"), reason: reason))
                 }
             }
             if home.isFileURL { appendLog(records, mode: mode, home: canonicalHome) }
@@ -145,9 +145,9 @@ enum CleanerImplementation {
 
     private static func removalReason(for error: Error, mode: RemovalMode) -> String {
         switch (error as NSError).code {
-        case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return "文件不存在"
-        case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: return "没有权限删除此文件"
-        default: return mode == .moveToTrash ? "无法将文件移入废纸篓" : "无法删除文件"
+        case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return tr("文件不存在", "File not found")
+        case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: return tr("没有权限删除此文件", "No permission to remove this file")
+        default: return mode == .moveToTrash ? tr("无法将文件移入废纸篓", "Couldn’t move the file to the Trash") : tr("无法删除文件", "Couldn’t delete the file")
         }
     }
 
@@ -181,7 +181,7 @@ enum CleanerImplementation {
 
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let modeName = mode == .moveToTrash ? "moveToTrash" : "deletePermanently"
-        let entries = records.isEmpty ? [LogEntry(path: "", bytes: 0, result: "无目标", reason: nil)] : records
+        let entries = records.isEmpty ? [LogEntry(path: "", bytes: 0, result: tr("无目标", "no targets"), reason: nil)] : records
         var data = Data()
         for entry in entries {
             var fields: [String: Any] = [

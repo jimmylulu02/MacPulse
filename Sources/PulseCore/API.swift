@@ -99,7 +99,7 @@ public struct BatteryStatus: Sendable, Equatable {
     public var designCapacity: Int?         // mAh
     public var fullChargeCapacity: Int?     // mAh（AppleRawMaxCapacity / FullChargeCapacity）
     public var health: Double?              // fullChargeCapacity / designCapacity，0...1（可略大于 1）
-    public var condition: String?           // 例如 "正常" / "建议维修"
+    public var condition: String?           // "正常"/"Normal" 或 "建议维修"/"Service Recommended"
     public var temperature: Double?         // 摄氏度
     public var timeRemainingMinutes: Int?   // 放电时到空、充电时到满；计算中或未知为 nil
     public var adapterWatts: Int?
@@ -122,7 +122,7 @@ public struct NetworkUsage: Sendable, Equatable {
     public var totalSent: UInt64
     public var primaryInterface: String?    // 例如 "en0"
     public var localIPv4: String?
-    public var connectionType: String?      // "Wi-Fi" / "以太网" / nil
+    public var connectionType: String?      // "Wi-Fi" / "以太网"("Ethernet") / nil
 
     public init(downloadBytesPerSecond: Double, uploadBytesPerSecond: Double, totalReceived: UInt64,
                 totalSent: UInt64, primaryInterface: String?, localIPv4: String?, connectionType: String?) {
@@ -260,25 +260,25 @@ public enum JunkCategory: String, CaseIterable, Sendable, Identifiable, Hashable
 
     public var title: String {
         switch self {
-        case .userCaches: return "用户缓存"
-        case .userLogs: return "日志与崩溃报告"
-        case .xcodeJunk: return "Xcode 垃圾"
-        case .developerCaches: return "开发工具缓存"
-        case .browserCaches: return "浏览器缓存"
-        case .installerFiles: return "安装包"
-        case .trash: return "废纸篓"
+        case .userCaches: return tr("用户缓存", "User Caches")
+        case .userLogs: return tr("日志与崩溃报告", "Logs & Crash Reports")
+        case .xcodeJunk: return tr("Xcode 垃圾", "Xcode Junk")
+        case .developerCaches: return tr("开发工具缓存", "Developer Caches")
+        case .browserCaches: return tr("浏览器缓存", "Browser Caches")
+        case .installerFiles: return tr("安装包", "Installer Files")
+        case .trash: return tr("废纸篓", "Trash")
         }
     }
 
     public var detail: String {
         switch self {
-        case .userCaches: return "应用为加快速度存下的临时文件，删除后会按需重新生成。"
-        case .userLogs: return "应用和系统写下的运行记录与崩溃报告，一般不再需要。"
-        case .xcodeJunk: return "编译中间产物和旧设备调试符号，下次编译时会重建。"
-        case .developerCaches: return "包管理器下载过的安装包缓存，需要时会重新下载。"
-        case .browserCaches: return "网页图片、脚本等缓存，不含浏览记录、Cookie 和密码。"
-        case .installerFiles: return "已经下载过的 .dmg / .pkg 安装包，装好后通常可以删掉。"
-        case .trash: return "废纸篓里的文件，清空后无法恢复。"
+        case .userCaches: return tr("应用为加快速度存下的临时文件，删除后会按需重新生成。", "Temporary files apps keep to run faster. They are recreated when needed.")
+        case .userLogs: return tr("应用和系统写下的运行记录与崩溃报告，一般不再需要。", "Activity logs and crash reports written by apps and the system. Usually no longer needed.")
+        case .xcodeJunk: return tr("编译中间产物和旧设备调试符号，下次编译时会重建。", "Build products and old device symbols. Rebuilt the next time you build.")
+        case .developerCaches: return tr("包管理器下载过的安装包缓存，需要时会重新下载。", "Package manager download caches. Downloaded again when needed.")
+        case .browserCaches: return tr("网页图片、脚本等缓存，不含浏览记录、Cookie 和密码。", "Cached images and scripts from websites. History, cookies and passwords are not touched.")
+        case .installerFiles: return tr("已经下载过的 .dmg / .pkg 安装包，装好后通常可以删掉。", "Downloaded .dmg and .pkg installers. Usually safe to remove once installed.")
+        case .trash: return tr("废纸篓里的文件，清空后无法恢复。", "Files in the Trash. They can’t be recovered after emptying.")
         }
     }
 }
@@ -390,13 +390,13 @@ public enum FileKind: String, Sendable, CaseIterable, Hashable {
 
     public var title: String {
         switch self {
-        case .video: return "视频"
-        case .audio: return "音频"
-        case .image: return "图片"
-        case .archive: return "压缩包"
-        case .diskImage: return "磁盘映像"
-        case .document: return "文档"
-        case .other: return "其他"
+        case .video: return tr("视频", "Video")
+        case .audio: return tr("音频", "Audio")
+        case .image: return tr("图片", "Images")
+        case .archive: return tr("压缩包", "Archives")
+        case .diskImage: return tr("磁盘映像", "Disk Images")
+        case .document: return tr("文档", "Documents")
+        case .other: return tr("其他", "Other")
         }
     }
 }
@@ -536,9 +536,9 @@ public enum LaunchItemScope: String, Sendable, Hashable {
 
     public var title: String {
         switch self {
-        case .userAgent: return "当前用户"
-        case .globalAgent: return "所有用户"
-        case .globalDaemon: return "系统后台服务"
+        case .userAgent: return tr("当前用户", "This User")
+        case .globalAgent: return tr("所有用户", "All Users")
+        case .globalDaemon: return tr("系统后台服务", "System Daemon")
         }
     }
 }
@@ -558,9 +558,9 @@ public enum LaunchItemRisk: Sendable, Hashable {
 
     public var title: String {
         switch self {
-        case .missingExecutable: return "程序已不存在"
-        case .unsigned: return "未签名"
-        case .suspiciousLocation: return "位置可疑"
+        case .missingExecutable: return tr("程序已不存在", "Program Missing")
+        case .unsigned: return tr("未签名", "Unsigned")
+        case .suspiciousLocation: return tr("位置可疑", "Unusual Location")
         }
     }
 }
@@ -636,21 +636,21 @@ public enum MaintenanceTask: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
-        case .flushDNS: return "刷新 DNS 缓存"
-        case .freeMemory: return "释放内存"
-        case .reindexSpotlight: return "重建聚焦索引"
-        case .rebuildLaunchServices: return "重建「打开方式」数据库"
-        case .verifyStartupDisk: return "检查启动磁盘"
+        case .flushDNS: return tr("刷新 DNS 缓存", "Flush DNS Cache")
+        case .freeMemory: return tr("释放内存", "Free Up Memory")
+        case .reindexSpotlight: return tr("重建聚焦索引", "Reindex Spotlight")
+        case .rebuildLaunchServices: return tr("重建「打开方式」数据库", "Rebuild “Open With” Database")
+        case .verifyStartupDisk: return tr("检查启动磁盘", "Verify Startup Disk")
         }
     }
 
     public var detail: String {
         switch self {
-        case .flushDNS: return "网站打不开或解析到旧地址时用。"
-        case .freeMemory: return "清掉不活跃的文件缓存。macOS 平时会自己管理内存，只在内存压力持续偏高时才值得用。"
-        case .reindexSpotlight: return "聚焦搜不到文件、或者一直在索引时用。需要较长时间。"
-        case .rebuildLaunchServices: return "「打开方式」菜单里出现重复或已删除的应用时用。"
-        case .verifyStartupDisk: return "只读检查磁盘文件系统有没有错误，不做修改。"
+        case .flushDNS: return tr("网站打不开或解析到旧地址时用。", "Use when websites won’t load or resolve to an old address.")
+        case .freeMemory: return tr("清掉不活跃的文件缓存。macOS 平时会自己管理内存，只在内存压力持续偏高时才值得用。", "Clears inactive file cache. macOS manages memory on its own; only worth it when memory pressure stays high.")
+        case .reindexSpotlight: return tr("聚焦搜不到文件、或者一直在索引时用。需要较长时间。", "Use when Spotlight can’t find files or never finishes indexing. Takes a while.")
+        case .rebuildLaunchServices: return tr("「打开方式」菜单里出现重复或已删除的应用时用。", "Use when the “Open With” menu shows duplicate or deleted apps.")
+        case .verifyStartupDisk: return tr("只读检查磁盘文件系统有没有错误，不做修改。", "Read-only check of the file system for errors. Makes no changes.")
         }
     }
 

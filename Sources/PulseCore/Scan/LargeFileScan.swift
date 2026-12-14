@@ -62,7 +62,7 @@ enum LargeFileScan {
                                              lastOpened: attributes.contentAccessDate, kind: kind(for: entry)))
                 }
                 if filesVisited.isMultiple(of: 2_000) {
-                    progress?(ScanProgress(phase: "正在查找大文件", currentPath: path,
+                    progress?(ScanProgress(phase: tr("正在查找大文件", "Finding large files"), currentPath: path,
                                            fractionCompleted: nil, bytesFound: bytesFound))
                 }
             }

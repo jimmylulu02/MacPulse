@@ -43,7 +43,7 @@ struct SystemCommand: Equatable, Sendable {
                 return Result(succeeded: succeeded, output: output)
             }
             if process.isRunning { process.terminate() }
-            return Result(succeeded: false, output: "命令执行超时")
+            return Result(succeeded: false, output: tr("命令执行超时", "Command timed out"))
         } catch {
             if process.isRunning { process.terminate() }
             return Result(succeeded: false, output: error.localizedDescription)

@@ -107,7 +107,7 @@ enum MonitorHardware {
             ?? positiveCapacity(registry?["FullChargeCapacity"])
             ?? positiveCapacity(registry?["NominalChargeCapacity"])
         let health = design.flatMap { design in full.map { Double($0) / Double(design) } }
-        let condition = (power?[kIOPSBatteryHealthKey] as? String).map { $0 == kIOPSGoodValue ? "正常" : "建议维修" }
+        let condition = (power?[kIOPSBatteryHealthKey] as? String).map { $0 == kIOPSGoodValue ? tr("正常", "Normal") : tr("建议维修", "Service Recommended") }
         let temperature = (registry?["Temperature"] as? NSNumber
             ?? batteryData?["Temperature"] as? NSNumber
             ?? registry?["VirtualTemperature"] as? NSNumber).map { $0.doubleValue / 100 }

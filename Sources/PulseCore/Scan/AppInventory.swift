@@ -41,7 +41,7 @@ enum AppInventoryScan {
             let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
                 ?? url.deletingPathExtension().lastPathComponent
-            progress?(ScanProgress(phase: "正在扫描应用", currentPath: url.path,
+            progress?(ScanProgress(phase: tr("正在扫描应用", "Scanning apps"), currentPath: url.path,
                                    fractionCompleted: nil, bytesFound: bytesFound))
             let size = FileTree.allocatedSize(at: url, isCancelled: { Task.isCancelled })
             guard !Task.isCancelled else { return }
@@ -73,32 +73,35 @@ enum AppInventoryScan {
 
     private struct LeftoverLocation {
         let directory: String
-        let kind: String
+        let zh: String
+        let en: String
+        var kind: String { tr(zh, en) }
         let matchesBareIdentifier: Bool
         let allowsName: Bool
 
-        init(_ directory: String, _ kind: String, bare: Bool = true, name: Bool = false) {
+        init(_ directory: String, _ zh: String, _ en: String, bare: Bool = true, name: Bool = false) {
             self.directory = directory
-            self.kind = kind
+            self.zh = zh
+            self.en = en
             self.matchesBareIdentifier = bare
             self.allowsName = name
         }
     }
 
     private static let locations = [
-        LeftoverLocation("Application Support", "应用支持文件", name: true),
-        LeftoverLocation("Caches", "缓存", name: true),
-        LeftoverLocation("Logs", "日志", name: true),
-        LeftoverLocation("Containers", "容器"),
-        LeftoverLocation("WebKit", "网页数据"),
-        LeftoverLocation("HTTPStorages", "网页数据"),
-        LeftoverLocation("Application Scripts", "脚本"),
-        LeftoverLocation("Saved Application State", "窗口状态", bare: false),
-        LeftoverLocation("Cookies", "Cookie", bare: false),
-        LeftoverLocation("Preferences", "偏好设置", bare: false),
-        LeftoverLocation("Preferences/ByHost", "偏好设置", bare: false),
-        LeftoverLocation("LaunchAgents", "启动项", bare: false),
-        LeftoverLocation("Group Containers", "共享容器"),
+        LeftoverLocation("Application Support", "应用支持文件", "Application Support", name: true),
+        LeftoverLocation("Caches", "缓存", "Caches", name: true),
+        LeftoverLocation("Logs", "日志", "Logs", name: true),
+        LeftoverLocation("Containers", "容器", "Container"),
+        LeftoverLocation("WebKit", "网页数据", "Web Data"),
+        LeftoverLocation("HTTPStorages", "网页数据", "Web Data"),
+        LeftoverLocation("Application Scripts", "脚本", "Scripts"),
+        LeftoverLocation("Saved Application State", "窗口状态", "Window State", bare: false),
+        LeftoverLocation("Cookies", "Cookie", "Cookies", bare: false),
+        LeftoverLocation("Preferences", "偏好设置", "Preferences", bare: false),
+        LeftoverLocation("Preferences/ByHost", "偏好设置", "Preferences", bare: false),
+        LeftoverLocation("LaunchAgents", "启动项", "Launch Agent", bare: false),
+        LeftoverLocation("Group Containers", "共享容器", "Group Container"),
     ]
 
     static func leftovers(for app: InstalledApp, library: URL) -> [AppLeftover] {
@@ -124,7 +127,7 @@ enum AppInventoryScan {
                 let size = FileTree.allocatedSize(at: entry, isCancelled: { Task.isCancelled })
                 guard !Task.isCancelled else { break }
                 let kind = location.directory == "HTTPStorages" && entry.pathExtension == "binarycookies"
-                    ? "Cookie" : location.kind
+                    ? tr("Cookie", "Cookies") : location.kind
                 results.append(AppLeftover(url: entry, kind: kind, size: size, matchedByName: !byIdentifier))
             }
         }

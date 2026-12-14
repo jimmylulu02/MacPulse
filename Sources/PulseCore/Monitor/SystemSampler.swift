@@ -9,7 +9,7 @@ final class SystemSampler {
 
     static let systemInfo: SystemInfo = {
         let process = ProcessInfo.processInfo
-        let model = readSysctlString("hw.model") ?? "未知机型"
+        let model = readSysctlString("hw.model") ?? tr("未知机型", "Unknown Model")
         let totalCores = Int(readSysctl("hw.ncpu", as: Int32(0)) ?? Int32(process.processorCount))
         let efficiencyCores = Int(readSysctl("hw.perflevel1.physicalcpu", as: Int32(0)) ?? 0)
         let performanceCores = readSysctl("hw.perflevel0.physicalcpu", as: Int32(0)).map(Int.init)
@@ -26,7 +26,7 @@ final class SystemSampler {
         return SystemInfo(
             modelIdentifier: model,
             modelName: MonitorHardware.productName() ?? inferredModelName(model),
-            chip: readSysctlString("machdep.cpu.brand_string") ?? "未知处理器",
+            chip: readSysctlString("machdep.cpu.brand_string") ?? tr("未知处理器", "Unknown Processor"),
             performanceCores: performanceCores, efficiencyCores: efficiencyCores, totalCores: totalCores,
             physicalMemory: readSysctl("hw.memsize", as: UInt64(0)) ?? process.physicalMemory,
             osVersion: "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)\(build)",

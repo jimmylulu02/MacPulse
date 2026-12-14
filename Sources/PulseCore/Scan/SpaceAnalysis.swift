@@ -125,7 +125,7 @@ final class SpaceAnalysis {
                         filesVisited += 1
                         bytesFound += child.size
                         if filesVisited.isMultiple(of: 2_000) {
-                            progress?(ScanProgress(phase: "正在统计磁盘空间", currentPath: url.path,
+                            progress?(ScanProgress(phase: tr("正在统计磁盘空间", "Measuring disk space"), currentPath: url.path,
                                                    fractionCompleted: nil, bytesFound: bytesFound))
                         }
                     }

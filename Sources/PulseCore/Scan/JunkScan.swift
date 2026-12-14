@@ -216,7 +216,7 @@ struct JunkScan {
     }
 
     private func report(_ category: JunkCategory, path: String) {
-        progress?(ScanProgress(phase: "正在扫描" + category.title, currentPath: path,
+        progress?(ScanProgress(phase: tr("正在扫描", "Scanning ") + category.title, currentPath: path,
                                fractionCompleted: nil, bytesFound: bytesFound))
     }
 
@@ -233,12 +233,12 @@ struct JunkScan {
         }
         let reason: String
         if category == .trash {
-            reason = "没有权限读取废纸篓（需要在「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里允许 MacPulse）"
+            reason = tr("没有权限读取废纸篓（需要在「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里允许 MacPulse）", "No permission to read the Trash (allow MacPulse in System Settings › Privacy & Security › Full Disk Access)")
         } else if (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError) ||
             (posix?.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(posix?.code ?? 0)) {
-            reason = "没有权限读取（可能需要完全磁盘访问权限）"
+            reason = tr("没有权限读取（可能需要完全磁盘访问权限）", "No permission to read (Full Disk Access may be needed)")
         } else {
-            reason = "无法读取此路径"
+            reason = tr("无法读取此路径", "Couldn’t read this location")
         }
         issues.insert(ScanIssue(path: url.path, reason: reason))
     }

@@ -35,7 +35,7 @@ enum MonitorNetwork {
               let type = SCNetworkInterfaceGetInterfaceType(interface) else { return nil }
         switch type {
         case kSCNetworkInterfaceTypeIEEE80211: return "Wi-Fi"
-        case kSCNetworkInterfaceTypeEthernet: return "以太网"
+        case kSCNetworkInterfaceTypeEthernet: return tr("以太网", "Ethernet")
         default: return nil
         }
     }

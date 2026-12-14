@@ -9,8 +9,8 @@ enum LaunchItems {
 
         var errorDescription: String? {
             switch self {
-            case .notUserAgent: return "只能移除当前用户的启动项"
-            case .failed(let reason): return "移除启动项失败：\(reason)"
+            case .notUserAgent: return tr("只能移除当前用户的启动项", "Only this user’s launch agents can be removed")
+            case .failed(let reason): return tr("移除启动项失败：", "Couldn’t remove launch agent: ") + reason
             }
         }
     }
@@ -113,10 +113,10 @@ enum LaunchItems {
         for candidate in [url.standardizedFileURL, url.resolvingSymlinksInPath().standardizedFileURL] {
             let components = Array(candidate.pathComponents.dropFirst())
             for location in [temp, privateTemp, privateVarTemp, shared] where components.starts(with: location) {
-                return "程序位于 /\(location.joined(separator: "/"))"
+                return tr("程序位于 /", "Program is in /") + location.joined(separator: "/")
             }
             if components.dropLast().contains(where: { $0.hasPrefix(".") }) {
-                return "程序位于隐藏目录"
+                return tr("程序位于隐藏目录", "Program is in a hidden folder")
             }
         }
         return nil
