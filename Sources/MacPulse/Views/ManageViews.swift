@@ -144,7 +144,7 @@ struct UninstallerView: View {
                             Text(apps.uninstalling ? L("正在卸载…", "Uninstalling…") : L("卸载", "Uninstall"))
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(apps.loadingLeftovers || apps.uninstalling)
+                        .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
                     }
                     if apps.sharedIdentifierWarning {
                         Label(L("还装着另一份同样标识的「\(app.name)」，资源库里的数据是它们共用的，所以一项都没有默认勾选。",

@@ -57,24 +57,29 @@ enum LaunchItems {
         guard !isSymlink(library), !isSymlink(agentsURL),
               canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL)
         else { throw RemovalError.notUserAgent }
-        guard item.plistURL.pathExtension.lowercased() == "plist", isRegularFile(item.plistURL),
-              isValidLabel(item.label)
+        guard item.plistURL.pathExtension.lowercased() == "plist", isRegularFile(item.plistURL)
         else { throw RemovalError.unusualFile }
-        // 列表读出之后，同一路径可能被更新器写成了别的启动项：Label 对不上就停
-        guard plistLabel(at: item.plistURL) == item.label else { throw RemovalError.changed }
+        // 列表读出之后，同一路径可能被更新器写成了别的启动项：按列表时的同一规则再读一次，对不上就停
+        guard labelStillMatches(item) else { throw RemovalError.changed }
+        // 没有 Label 的 plist launchd 加载不了，不会有对应的服务，直接移到废纸篓
+        let hasLabel = plistLabel(at: item.plistURL) != nil
+        if hasLabel, !isValidLabel(item.label) { throw RemovalError.unusualFile }
         let before = identity(of: item.plistURL)
-        // 只有正在运行的服务确实是从这个文件加载的才停止它；
-        // 同一个 Label 也可能来自 /Library/LaunchAgents，那就不去动它。
-        let service = "gui/\(getuid())/\(item.label)"
-        let printed = await SystemCommand(executable: "/bin/launchctl", arguments: ["print", service]).run(timeout: 10)
-        // 等命令期间目录或文件可能被换掉：再核对一次，任何变化都停下
-        guard !isSymlink(library), !isSymlink(agentsURL),
-              canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
-              before != nil, identity(of: item.plistURL) == before
-        else { throw RemovalError.changed }
-        if printed.succeeded, let loaded = loadedPlistPath(fromLaunchctlPrint: printed.output),
-           canonicalPath(URL(fileURLWithPath: loaded)) == canonicalPath(item.plistURL) {
-            _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run(timeout: 10)
+        guard before != nil else { throw RemovalError.changed }
+        if hasLabel {
+            // 只有正在运行的服务确实是从这个文件加载的才停止它；
+            // 同一个 Label 也可能来自 /Library/LaunchAgents，那就不去动它。
+            let service = "gui/\(getuid())/\(item.label)"
+            let printed = await SystemCommand(executable: "/bin/launchctl", arguments: ["print", service]).run(timeout: 10)
+            // 等命令期间目录或文件可能被换掉：再核对一次，任何变化都停下
+            guard !isSymlink(library), !isSymlink(agentsURL),
+                  canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
+                  identity(of: item.plistURL) == before
+            else { throw RemovalError.changed }
+            if printed.succeeded, let loaded = loadedPlistPath(fromLaunchctlPrint: printed.output),
+               canonicalPath(URL(fileURLWithPath: loaded)) == canonicalPath(item.plistURL) {
+                _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run(timeout: 10)
+            }
         }
         guard !isSymlink(library), !isSymlink(agentsURL),
               canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
@@ -93,7 +98,20 @@ enum LaunchItems {
             && !label.unicodeScalars.contains { $0 == "/" || CharacterSet.controlCharacters.contains($0) }
     }
 
-    /// 读 plist 里的 Label；读不到为 nil。
+    /// 列表里显示的 Label：plist 里的 Label，没有就用文件名。列表和移除共用这一条规则。
+    static func listedLabel(of plist: URL, settings: [String: Any]) -> String {
+        settings["Label"] as? String ?? plist.lastPathComponent
+    }
+
+    /// 文件现在读出来的 Label（按列表规则）还和列表里那一项一样吗。文件读不了也算不一样。
+    static func labelStillMatches(_ item: LaunchItem) -> Bool {
+        guard let data = try? Data(contentsOf: item.plistURL),
+              let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        else { return false }
+        return listedLabel(of: item.plistURL, settings: settings) == item.label
+    }
+
+    /// 读 plist 里的 Label；没有或读不到为 nil。
     static func plistLabel(at url: URL) -> String? {
         guard let data = try? Data(contentsOf: url),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
@@ -138,7 +156,7 @@ enum LaunchItems {
               let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         else { return nil }
 
-        let label = settings["Label"] as? String ?? plist.lastPathComponent
+        let label = listedLabel(of: plist, settings: settings)
         let configuredProgram = settings["Program"] as? String
         let arguments = settings["ProgramArguments"] as? [String]
         let programPath = configuredProgram.flatMap { $0.isEmpty ? nil : $0 } ?? arguments?.first

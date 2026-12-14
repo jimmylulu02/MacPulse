@@ -318,8 +318,19 @@ final class UninstallerModel {
             let list = await inventory.listApps(progress: handler)
             return (list, FileIdentity.snapshot(list.map(\.url)))
         }.value
-        // 列表变了，当前选中应用的残留和默认勾选要按新列表重算（例如新装了同 id 的另一份拷贝）
-        if selectedID != nil { await select(selectedID) }
+        // 列表变了，当前选中应用的残留要按新列表重算（例如新装了同 id 的另一份拷贝）；
+        // 用户已经勾选/取消勾选过的项目保持原样，只有新出现的项目用默认勾选
+        if let id = selectedID {
+            let previousIDs = Set(leftovers.map(\.id))
+            let previousSelection = leftoverSelection
+            let hadLeftovers = !loadingLeftovers
+            await select(id)
+            if selectedID == id, !loadingLeftovers, hadLeftovers {
+                leftoverSelection = Self.carriedSelection(
+                    previousIDs: previousIDs, previousSelection: previousSelection,
+                    newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
+            }
+        }
         loading = false
         loaded = true
     }
@@ -371,6 +382,14 @@ final class UninstallerModel {
         sharedIdentifierWarning = duplicate
         leftoverSelection = duplicate ? [] : Set(leftovers.filter { Self.isExclusive($0, to: app) }.map(\.id))
         loadingLeftovers = false
+    }
+
+    /// 重新读取后的勾选：原来就列出的项目照用户之前的选择，新出现的项目用默认；
+    /// 发现有同 id 的拷贝（数据可能共用）时一项都不勾。
+    nonisolated static func carriedSelection(previousIDs: Set<String>, previousSelection: Set<String>,
+                                             newIDs: Set<String>, newDefaults: Set<String>, sharedData: Bool) -> Set<String> {
+        guard !sharedData else { return [] }
+        return previousSelection.intersection(newIDs).union(newDefaults.subtracting(previousIDs))
     }
 
     func hasDuplicateIdentifier(_ app: InstalledApp) -> Bool {

@@ -233,10 +233,10 @@ public enum ProcessControl {
     }
 
     /// 结束后会让整个登录会话退出的进程（例如 loginwindow），界面不提供退出操作，terminate 也拒绝。
-    /// 可执行文件路径读不到时（程序文件在运行中被更新替换）按进程名判断。
+    /// 可执行文件路径读不到时（程序文件在运行中被更新替换）才按进程名判断；读得到就只看路径，
+    /// 用户自己的同名小工具不受影响。
     public static func isCritical(executablePath: String?, name: String? = nil) -> Bool {
-        if let name, ProcessSampler.criticalNames.contains(name) { return true }
-        guard let path = executablePath else { return false }
+        guard let path = executablePath else { return name.map { ProcessSampler.criticalNames.contains($0) } ?? false }
         return ProcessSampler.criticalExecutables.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 

@@ -179,3 +179,21 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
     #expect(LaunchItems.plistLabel(at: plist) != "com.example.agent")
     #expect(LaunchItems.plistLabel(at: dir.appendingPathComponent("missing.plist")) == nil)
 }
+
+@Test func labellessLaunchAgentStillMatchesItsListing() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-nolabel-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let plist = dir.appendingPathComponent("leftover.plist")
+    try (["ProgramArguments": ["/nonexistent/tool"]] as NSDictionary).write(to: plist)
+    // 列表按文件名显示；移除时按同一规则核对，能对上
+    let label = LaunchItems.listedLabel(of: plist, settings: ["ProgramArguments": ["/nonexistent/tool"]])
+    #expect(label == "leftover.plist")
+    let item = LaunchItem(label: label, plistURL: plist, scope: .userAgent, programPath: "/nonexistent/tool",
+                          programExists: false, runAtLoad: false, keepAlive: false, signature: .unknown, risks: [.missingExecutable])
+    #expect(LaunchItems.labelStillMatches(item))
+    #expect(LaunchItems.plistLabel(at: plist) == nil)
+    // 同一路径被写成了带 Label 的别的启动项：对不上
+    try (["Label": "com.other.agent"] as NSDictionary).write(to: plist)
+    #expect(!LaunchItems.labelStillMatches(item))
+}

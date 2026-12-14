@@ -183,4 +183,23 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     #expect(!AppModel.isSameProcess(ProcessSample(pid: getpid(), name: "x", cpuPercent: 0, memoryBytes: 0, user: nil,
                                                   executablePath: nil, startTime: ProcessControl.startTime(pid: getpid()))))
     #expect(ProcessControl.isCritical(executablePath: nil, name: "loginwindow"))
+    // 路径读得到时只看路径：用户自己叫 launchd 的小工具可以结束
+    #expect(!ProcessControl.isCritical(executablePath: "/Users/u/bin/launchd", name: "launchd"))
+    #expect(ProcessControl.isCritical(executablePath: "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow", name: "x"))
+}
+
+// 回归检查退回的问题
+
+@Test func reloadKeepsTheUsersOwnTicks() {
+    let a = "/L/Application Support/com.vendor.editor", b = "/L/Caches/com.vendor.editor", c = "/L/Preferences/com.vendor.editor.plist"
+    // 用户取消了 a；重新读取后默认又会勾 a、b，新出现的 c 也默认勾
+    let carried = UninstallerModel.carriedSelection(previousIDs: [a, b], previousSelection: [b],
+                                                    newIDs: [a, b, c], newDefaults: [a, b, c], sharedData: false)
+    #expect(carried == [b, c])
+    // 之前勾了、现在不再列出的项目不保留
+    #expect(UninstallerModel.carriedSelection(previousIDs: [a, b], previousSelection: [a, b],
+                                              newIDs: [b], newDefaults: [b], sharedData: false) == [b])
+    // 出现同 id 的拷贝：一项都不勾
+    #expect(UninstallerModel.carriedSelection(previousIDs: [a], previousSelection: [a],
+                                              newIDs: [a], newDefaults: [], sharedData: true).isEmpty)
 }
