@@ -35,7 +35,9 @@ enum Fmt {
 
     /// 0...1 的比例显示成百分比整数。
     static func percent(_ fraction: Double) -> String {
-        "\(Int((max(0, fraction) * 100).rounded()))%"
+        // 不是有限数的按 0 显示；上限防止转成整数时溢出
+        let value = fraction.isFinite ? min(max(0, fraction), 1_000_000) : 0
+        return "\(Int((value * 100).rounded()))%"
     }
 
     /// 进程 CPU（活动监视器口径，可超过 100）。

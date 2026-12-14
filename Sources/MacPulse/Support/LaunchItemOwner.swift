@@ -227,6 +227,24 @@ enum LaunchItemOwnerResolver {
                                                   kind: owner.kind, verified: owner.verified)
             }
         }
+        // 补上的后缀可能正好和另一组的小字一样（例如「Foo」+「alpha」和本来就叫「Foo / alpha」的一行）。
+        // 同一分组里整行读起来还一样的，都改成原来的小字加文件名。
+        struct Shown: Hashable { let scope: LaunchItemScope; let text: String }
+        var shown: [Shown: [LaunchItem]] = [:]
+        seen = []
+        for item in items where seen.insert(item.id).inserted {
+            guard let o = result[item.id] else { continue }
+            shown[Shown(scope: item.scope, text: o.fullName), default: []].append(item)
+        }
+        for clash in shown.values where clash.count > 1 {
+            for item in clash {
+                guard let original = owners[item.id] else { continue }
+                let file = item.plistURL.deletingPathExtension().lastPathComponent
+                let component = original.component.map { L("\($0)（\(file)）", "\($0) (\(file))") } ?? file
+                result[item.id] = LaunchItemOwner(name: original.name, component: component, appURL: original.appURL,
+                                                  kind: original.kind, verified: original.verified)
+            }
+        }
         return result
     }
 

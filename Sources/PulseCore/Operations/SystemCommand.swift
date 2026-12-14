@@ -96,10 +96,18 @@ struct SystemCommand: Equatable, Sendable {
         var captured = Data()
         let captureLimit = 64 * 1024
 
+        // 可取消的命令（agy）结束后最多再读 1 秒：后台还有进程一直往管道里写，也不会拖到超时。
+        // 其他命令照旧。
+        var drainDeadline: DispatchTime?
+
         // Drain the combined pipe while the command runs so large output cannot block the child.
         while true {
             if running?.isCancelled == true { return nil }
             let now = DispatchTime.now()
+            if running != nil {
+                if drainDeadline == nil, !process.isRunning { drainDeadline = now + 1 }
+                if let drainDeadline, now >= drainDeadline { break }
+            }
             guard now < deadline else { return nil }
             let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
             let pollMilliseconds = Int32(min(100, (remaining - 1) / 1_000_000 + 1))

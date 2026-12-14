@@ -78,8 +78,12 @@ final class AIQuotaModel {
 
     /// 退出时用：取消所有正在进行的查询（agy 命令会跟着结束）。
     func cancelAll() {
+        shuttingDown = true
         for task in tasks.values { task.cancel() }
     }
+
+    /// 开始退出后不再发起新的查询（例如页面上的定时补查）。
+    @ObservationIgnored private(set) var shuttingDown = false
 
     /// 等所有查询结束，但最多等 timeout。返回 true 表示都结束了。
     @discardableResult
@@ -112,6 +116,7 @@ final class AIQuotaModel {
     }
 
     private func start(_ provider: AIProvider) {
+        guard !shuttingDown else { return }
         loading.insert(provider)
         let fetch = self.fetch
         tasks[provider] = Task { [weak self] in

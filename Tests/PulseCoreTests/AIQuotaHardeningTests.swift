@@ -315,11 +315,16 @@ private var fakeCredentials: ClaudeUsage.Credentials {
 }
 
 @Test func claudeUsageDoesNotFollowARedirect() async throws {
-    // 先确认假网络真的会重定向：普通会话会跟过去
+    // 先确认假网络真的会重定向：普通会话会跟过去。
+    // 假网络在发出重定向后还会直接给出 302 响应，两者谁先被处理不一定，所以多试几次，有一次跟过去就行。
     let control = URLSession(configuration: stubbedConfiguration(RedirectingUsageStub.self))
     defer { control.invalidateAndCancel() }
-    let (_, controlResponse) = try await control.data(from: URL(string: "https://api.anthropic.com/control")!)
-    #expect(controlResponse.url?.host == "elsewhere.invalid")
+    var followedOnce = false
+    for _ in 0..<10 where !followedOnce {
+        let (_, controlResponse) = try await control.data(from: URL(string: "https://api.anthropic.com/control")!)
+        followedOnce = controlResponse.url?.host == "elsewhere.invalid"
+    }
+    #expect(followedOnce)
     let before = RedirectingUsageStub.log.hosts.filter { $0 == "elsewhere.invalid" }.count
 
     let result = await ClaudeUsage.query(fakeCredentials, now: hardeningNow,

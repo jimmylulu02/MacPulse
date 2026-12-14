@@ -658,7 +658,12 @@ final class LaunchItemsModel {
         let resolved = await Task.detached(priority: .userInitiated) {
             LaunchItemOwnerResolver.resolveAll(list, resolve: resolve)
         }.value
-        guard mine == generation else { return }   // 期间重新读取过
+        guard mine == generation else {
+            // 期间重新读取过：以那次的结果为准。那次的名字如果也落后于当前语言（或混了两种语言），接着再算一遍，
+            // 否则列表不会刷新，旧名字会一直留着
+            await relabelIfLanguageChanged()
+            return
+        }
         owners = resolved
         ownersChinese = chinese
         // 这次算的期间又切换过：先用着，下次读名字时再重算一遍

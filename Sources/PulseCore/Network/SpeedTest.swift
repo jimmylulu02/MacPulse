@@ -84,9 +84,11 @@ public enum SpeedTest {
         }
     }
 
-    private static func number(_ value: Any?) -> Double? {
+    /// JSON 里的数字：不接受 true/false、无穷大、NaN 和大得离谱的值（界面会把它们转成整数显示）。
+    static func number(_ value: Any?) -> Double? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        return number.doubleValue
+        let double = number.doubleValue
+        return double.isFinite && abs(double) < 1e15 ? double : nil
     }
 
     /// 接口名只允许字母和数字（en0、en7 这类），不接受别的参数形式。

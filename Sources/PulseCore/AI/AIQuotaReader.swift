@@ -99,6 +99,7 @@ public struct AIQuotaReader: Sendable {
             return (.notFound, resolved)
         }
         guard info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+              volumeHonoursOwnership(resolved),
               !aclAllowsAny(at: resolved, of: fileChangePermissions),
               directoryChainIsSafe(from: directory, allowSymlinks: true),
               directoryChainIsSafe(from: realDirectory, allowSymlinks: false),
@@ -153,11 +154,21 @@ public struct AIQuotaReader: Sendable {
                 return false
             }
             if aclAllowsAny(at: current, of: directoryChangePermissions) { return false }
+            if !volumeHonoursOwnership(current) { return false }
             if current == "/" { return true }
             let parent = parentDirectory(of: current)
             guard parent.count < current.count else { return false }
             current = parent
         }
+    }
+
+    /// 所在的卷是本机磁盘，并且认文件的归属。「忽略此宗卷上的所有权」的外接盘、磁盘映像，
+    /// 以及网络共享上，看到的归属不能说明别人改不了它，按不安全处理。
+    static func volumeHonoursOwnership(_ path: String) -> Bool {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return false }
+        let flags = UInt32(truncatingIfNeeded: info.f_flags)
+        return flags & UInt32(MNT_LOCAL) != 0 && flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0
     }
 
     /// 扩展 ACL 里有没有「允许」条目给了其中任何一项权限。没有 ACL 算没有；读不出来按有处理。
@@ -272,7 +283,7 @@ public struct AIQuotaReader: Sendable {
         // 项数到上限时，跳过的是最旧的那些。
         func walk(_ directory: URL, depth: Int) {
             guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-            for name in names.sorted(by: >) where !name.hasPrefix(".") {
+            for name in Self.newestFirst(names) where !name.hasPrefix(".") {
                 guard visited < codexEntryLimit else { return }
                 visited += 1
                 let url = directory.appendingPathComponent(name)
@@ -292,6 +303,7 @@ public struct AIQuotaReader: Sendable {
             }
         }
         walk(codex.appendingPathComponent("sessions", isDirectory: true), depth: 0)
+        // 已经按名字从新到旧走过；下面再按修改时间排
         files.sort { $0.modified > $1.modified }
 
         for file in files.prefix(30) {
@@ -328,6 +340,13 @@ public struct AIQuotaReader: Sendable {
             end = newline ?? start
         }
         return nil
+    }
+
+    /// 遍历顺序：全是数字的名字（年、月、日目录）在前，按倒序（从新到旧）；其他名字放在后面，也按倒序。
+    /// 这样即使 sessions 里有别的大目录，也不会先把遍历上限用光。
+    static func newestFirst(_ names: [String]) -> [String] {
+        func dated(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && $0.isNumber } }
+        return names.filter(dated).sorted(by: >) + names.filter { !dated($0) }.sorted(by: >)
     }
 
     /// 只读普通文件：不跟随符号链接，遇到管道等特殊文件不会卡住。

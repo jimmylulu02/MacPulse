@@ -35,7 +35,7 @@ public enum WiFiInfo {
     private static func nonZero(_ value: Int) -> Int? { value == 0 ? nil : value }
 
     /// 连接速率读不到时 CoreWLAN 给 0，不当成「0 Mbps」显示。
-    static func positive(_ rate: Double) -> Double? { rate > 0 ? rate : nil }
+    static func positive(_ rate: Double) -> Double? { rate.isFinite && rate > 0 && rate < 1_000_000 ? rate : nil }
 
     /// 按 RSSI 和信噪比给信号分级。
     public static func signal(rssi: Int, noise: Int?) -> WiFiSignal {
