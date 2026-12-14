@@ -50,7 +50,7 @@ final class JunkModel {
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
         let t = Task.detached(priority: .userInitiated) { () -> (JunkScanResult, [String: FileIdentity]) in
             let r = await JunkScanner().scan(progress: handler)
-            return (r, FileIdentity.snapshot(r.items.map(\.url)))
+            return (r, FileIdentity.snapshot(r.items.map { (url: $0.url, scannedModified: $0.modified) }))
         }
         task = t
         let (r, ids) = await t.value
@@ -153,7 +153,7 @@ final class LargeFilesModel {
         let minimum = UInt64(thresholdMB) * 1024 * 1024
         let t = Task.detached(priority: .userInitiated) { () -> ([LargeFile], [String: FileIdentity]) in
             let found = await LargeFileScanner(minimumSize: minimum).scan(progress: handler)
-            return (found, FileIdentity.snapshot(found.map(\.url)))
+            return (found, FileIdentity.snapshot(found.map { (url: $0.url, scannedModified: $0.modified) }))
         }
         task = t
         (files, identities) = await t.value
@@ -245,8 +245,12 @@ final class SpaceLensModel {
         let analyzer = self.analyzer
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
         let t = Task.detached(priority: .userInitiated) { () -> (FolderNode, [String: FileIdentity]) in
+            // 分析前后各记一次子项身份，分析途中被换掉或改写的不认
+            let listed = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+            let before = FileIdentity.snapshot(listed)
             let node = await analyzer.analyze(url, progress: handler)
-            return (node, FileIdentity.snapshot(node.children.map(\.url)))
+            let after = FileIdentity.snapshot(node.children.map(\.url))
+            return (node, FileIdentity.stable(before: before, after: after))
         }
         task = t
         let result = await t.value
@@ -314,6 +318,8 @@ final class UninstallerModel {
             let list = await inventory.listApps(progress: handler)
             return (list, FileIdentity.snapshot(list.map(\.url)))
         }.value
+        // 列表变了，当前选中应用的残留和默认勾选要按新列表重算（例如新装了同 id 的另一份拷贝）
+        if selectedID != nil { await select(selectedID) }
         loading = false
         loaded = true
     }
@@ -361,11 +367,14 @@ final class UninstallerModel {
         guard mine == leftoverGeneration, selectedID == app.id else { return }
         let others = apps.compactMap(\.bundleIdentifier).filter { $0 != app.bundleIdentifier }
         leftovers = found.filter { !Self.belongsToAnotherApp($0, target: app, otherIdentifiers: others) }
-        let duplicate = app.bundleIdentifier != nil
-            && apps.contains { $0.id != app.id && $0.bundleIdentifier == app.bundleIdentifier }
+        let duplicate = hasDuplicateIdentifier(app)
         sharedIdentifierWarning = duplicate
         leftoverSelection = duplicate ? [] : Set(leftovers.filter { Self.isExclusive($0, to: app) }.map(\.id))
         loadingLeftovers = false
+    }
+
+    func hasDuplicateIdentifier(_ app: InstalledApp) -> Bool {
+        app.bundleIdentifier != nil && apps.contains { $0.id != app.id && $0.bundleIdentifier == app.bundleIdentifier }
     }
 
     /// 按所在目录去掉该目录特有的扩展名：Preferences 的 .plist、Saved Application State 的 .savedState、
@@ -426,7 +435,13 @@ final class UninstallerModel {
 
     /// 固定当前选中的应用和勾选的残留。
     func prepareUninstall() -> PendingUninstall? {
-        guard let app = selectedApp, !uninstalling, !loadingLeftovers else { return nil }
+        guard let app = selectedApp, !uninstalling, !loadingLeftovers, !loading else { return nil }
+        // 选中之后列表里多出了同 id 的拷贝：清空勾选并显示提醒，这次不执行
+        if hasDuplicateIdentifier(app), !sharedIdentifierWarning {
+            sharedIdentifierWarning = true
+            leftoverSelection = []
+            return nil
+        }
         let urls = leftovers.filter { leftoverSelection.contains($0.id) }.map(\.url)
         let p = PendingUninstall(app: app, leftoverURLs: urls)
         pending = p
@@ -446,11 +461,21 @@ final class UninstallerModel {
     /// 应用包还是列表里那一个吗：不是符号链接、卷和 inode 没变。在后台核对。
     private func stillSameBundle(_ app: InstalledApp) async -> Bool {
         let url = app.url
+        let id = app.bundleIdentifier
         guard let expected = appIdentities[url.path] else { return false }
-        return await Task.detached(priority: .userInitiated) { () -> Bool in
-            guard let now = FileIdentity.of(url), now.type != UInt16(S_IFLNK) else { return false }
-            return now.device == expected.device && now.inode == expected.inode && now.type == expected.type
+        return await Task.detached(priority: .userInitiated) {
+            Self.bundleStillMatches(url, expected: expected, bundleIdentifier: id)
         }.value
+    }
+
+    /// 应用包没被换成符号链接、卷和 inode 没变，包里的 bundle id 也还是列表里那个（防止只换了 Contents）。
+    nonisolated static func bundleStillMatches(_ url: URL, expected: FileIdentity, bundleIdentifier: String?) -> Bool {
+        guard let now = FileIdentity.of(url), now.type != UInt16(S_IFLNK),
+              now.device == expected.device, now.inode == expected.inode, now.type == expected.type
+        else { return false }
+        let info = url.appendingPathComponent("Contents/Info.plist")
+        let current = (NSDictionary(contentsOf: info) as? [String: Any])?["CFBundleIdentifier"] as? String
+        return current == bundleIdentifier
     }
 
     /// 需要时先退出，再卸载。只用固定下来的清单。

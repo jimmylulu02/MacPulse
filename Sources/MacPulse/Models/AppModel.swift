@@ -89,6 +89,8 @@ final class UIState {
     var loginError: String?
     /// 等用户确认的结束进程操作（强制退出，或给没有图形界面的进程发结束信号）。
     var processActionPending: PendingProcessAction?
+    /// 结束进程没成功时给用户看的说明。
+    var processActionError: String?
 }
 
 struct PendingProcessAction {
@@ -197,13 +199,24 @@ final class AppModel {
 
     /// 进程还是列表里那一个吗（防止 pid 被新进程复用）。
     private func stillSameProcess(_ p: ProcessSample) -> Bool {
-        // 自己、路径读不到的、结束了会注销整个会话的进程（loginwindow 等）一律不动
-        guard p.pid != getpid(), let expected = p.executablePath,
-              !ProcessControl.isCritical(executablePath: expected) else { return false }
-        var buf = [CChar](repeating: 0, count: 4096)
-        let n = proc_pidpath(p.pid, &buf, UInt32(buf.count))
-        guard n > 0 else { return false }
-        return String(cString: buf) == expected
+        let ok = Self.isSameProcess(p)
+        if !ok {
+            ui.processActionError = L("没能结束「\(p.name)」：它可能已经退出，或者这个编号已经换成了别的进程。列表刷新后再试。",
+                                      "Couldn’t end “\(p.name)”. It may have quit already, or its ID now belongs to another process. Try again after the list refreshes.")
+        }
+        return ok
+    }
+
+    /// 还是不是采样时那个进程：pid + 启动时刻都对得上（pid 会被复用，启动时刻不会）。
+    /// 程序文件在运行中被更新替换后路径会读不到，这种进程照样可以结束；
+    /// 自己、pid 1、结束了会注销整个会话的进程（loginwindow 等）一律不动。
+    nonisolated static func isSameProcess(_ p: ProcessSample) -> Bool {
+        guard p.pid > 1, p.pid != getpid(), let start = p.startTime,
+              ProcessControl.startTime(pid: p.pid) == start else { return false }
+        let current = ProcessControl.executablePath(pid: p.pid)
+        if ProcessControl.isCritical(executablePath: current ?? p.executablePath, name: p.name) { return false }
+        if let expected = p.executablePath, let current, current != expected { return false }
+        return true
     }
 
     /// 这个进程能不能「正常退出」（图形界面的应用，会提示保存未存的内容）。
@@ -224,7 +237,7 @@ final class AppModel {
     @discardableResult
     func terminateProcess(_ p: ProcessSample) -> Bool {
         guard stillSameProcess(p) else { return false }
-        return ProcessControl.terminate(pid: p.pid, force: false)
+        return ProcessControl.terminate(pid: p.pid, force: false, expectedStart: p.startTime)
     }
 
     /// 强制退出：不保存，立即结束。调用前界面要先确认。
@@ -234,7 +247,7 @@ final class AppModel {
         if let app = NSRunningApplication(processIdentifier: p.pid), app.activationPolicy != .prohibited {
             return app.forceTerminate()
         }
-        return ProcessControl.terminate(pid: p.pid, force: true)
+        return ProcessControl.terminate(pid: p.pid, force: true, expectedStart: p.startTime)
     }
 
     private func appendHistory(_ s: SystemSnapshot) {

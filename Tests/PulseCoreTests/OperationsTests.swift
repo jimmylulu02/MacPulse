@@ -166,3 +166,16 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
     #expect(!ProcessControl.isCritical(executablePath: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"))
     #expect(!ProcessControl.isCritical(executablePath: nil))
 }
+
+@Test func launchAgentLabelIsReadFromPlist() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-label-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let plist = dir.appendingPathComponent("com.example.agent.plist")
+    try (["Label": "com.example.agent"] as NSDictionary).write(to: plist)
+    #expect(LaunchItems.plistLabel(at: plist) == "com.example.agent")
+    // 同一路径被写成了别的启动项
+    try (["Label": "com.other.agent"] as NSDictionary).write(to: plist)
+    #expect(LaunchItems.plistLabel(at: plist) != "com.example.agent")
+    #expect(LaunchItems.plistLabel(at: dir.appendingPathComponent("missing.plist")) == nil)
+}

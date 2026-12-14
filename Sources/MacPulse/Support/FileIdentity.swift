@@ -32,6 +32,29 @@ struct FileIdentity: Hashable, Sendable {
         return map
     }
 
+    /// 扫描结束后记身份：普通文件的修改时间要和扫描时读到的一致，否则说明扫描途中被改过，
+    /// 不记它（删除时会被当成「已改动」拒绝，提示重新扫描）。
+    static func snapshot(_ items: [(url: URL, scannedModified: Date?)]) -> [String: FileIdentity] {
+        var map: [String: FileIdentity] = [:]
+        for item in items {
+            guard let id = of(item.url) else { continue }
+            if let scanned = item.scannedModified, let date = id.modifiedDate,
+               abs(scanned.timeIntervalSince(date)) > 0.001 { continue }
+            map[item.url.path] = id
+        }
+        return map
+    }
+
+    /// 前后两次记的身份都一样的才保留：两次之间（扫描途中）变过的一律不认。
+    static func stable(before: [String: FileIdentity], after: [String: FileIdentity]) -> [String: FileIdentity] {
+        after.filter { before[$0.key] == $0.value }
+    }
+
+    var modifiedDate: Date? {
+        guard let s = modifiedSeconds, let ns = modifiedNanoseconds else { return nil }
+        return Date(timeIntervalSince1970: Double(s) + Double(ns) / 1_000_000_000)
+    }
+
     /// 把身份已变化（或扫描时没记到）的目标挑出来，作为失败项返回，其余照常删除。
     static func partition(_ urls: [URL], expected: [String: FileIdentity]) -> (keep: [URL], changed: [RemovalFailure]) {
         var keep: [URL] = []
@@ -49,13 +72,22 @@ struct FileIdentity: Hashable, Sendable {
         return (keep, changed)
     }
 
-    /// 后台核对身份后再删除；核对和删除都不在主线程。
+    /// 在后台逐项删除：每一项都紧挨着删除前再核对一次身份（前面的大目录删得慢时，后面的文件也可能被改写）。
     static func verifiedRemove(_ urls: [URL], expected: [String: FileIdentity], mode: RemovalMode) async -> RemovalResult {
         await Task.detached(priority: .userInitiated) { () -> RemovalResult in
-            let (keep, changed) = partition(urls, expected: expected)
-            let r = keep.isEmpty ? RemovalResult(removed: [], freedBytes: 0, failures: [])
-                : await Cleaner.remove(keep, mode: mode)
-            return r.adding(failures: changed)
+            var removed: [URL] = []
+            var freed: UInt64 = 0
+            var failures: [RemovalFailure] = []
+            for url in urls {
+                let (keep, changed) = partition([url], expected: expected)
+                failures += changed
+                guard !keep.isEmpty else { continue }
+                let r = await Cleaner.remove(keep, mode: mode)
+                removed += r.removed
+                freed += r.freedBytes
+                failures += r.failures
+            }
+            return RemovalResult(removed: removed, freedBytes: freed, failures: failures)
         }.value
     }
 }

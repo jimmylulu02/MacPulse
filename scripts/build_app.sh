@@ -26,16 +26,23 @@ if [ ! -f Resources/AppIcon.icns ]; then
   iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns
 fi
 
-APP=build/MacPulse.app
-# 编译要一分钟左右，删除前再核对一次 build 仍是仓库里的真实目录
-if [ -L build ] || [ -L "$APP" ] || [ "$(cd build && pwd -P)" != "$ROOT/build" ]; then
+ICON="$ROOT/Resources/AppIcon.icns"
+# 编译要一分钟左右：先进入 build 的真实目录、核对它就是仓库里的 build，之后只用相对路径，
+# 即使有人这时把 build 换成指向别处的链接，删和建也只发生在已核对过的这个目录里。
+cd -P build
+if [ "$(pwd -P)" != "$ROOT/build" ]; then
   echo "拒绝继续：build 目录在编译期间被改动了。" >&2
   exit 1
 fi
-rm -rf "$APP"
+APP=MacPulse.app
+if [ -L "$APP" ]; then
+  echo "拒绝继续：build/$APP 是符号链接。" >&2
+  exit 1
+fi
+rm -rf "./$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
 cp "$BIN" "$APP/Contents/MacOS/MacPulse"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 # 空的语言目录让系统菜单（编辑、窗口…）能按所选语言显示
 : > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 : > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
@@ -64,4 +71,4 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 codesign --force --sign - --timestamp=none "$APP"
-echo "$PWD/$APP"
+echo "$ROOT/build/$APP"

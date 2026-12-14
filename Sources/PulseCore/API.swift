@@ -188,11 +188,14 @@ public struct ProcessSample: Sendable, Equatable, Identifiable {
     public var memoryBytes: UInt64          // 物理内存占用 phys_footprint（与「活动监视器」的「内存」列同口径）
     public var user: String?
     public var executablePath: String?
+    /// 进程启动时刻（mach 时间）。和 pid 一起确定「还是不是同一个进程」：pid 会被复用，启动时刻不会。
+    public var startTime: UInt64?
 
     public init(pid: Int32, name: String, cpuPercent: Double, memoryBytes: UInt64,
-                user: String?, executablePath: String?) {
+                user: String?, executablePath: String?, startTime: UInt64? = nil) {
         self.pid = pid; self.name = name; self.cpuPercent = cpuPercent
         self.memoryBytes = memoryBytes; self.user = user; self.executablePath = executablePath
+        self.startTime = startTime
     }
 }
 
@@ -223,16 +226,25 @@ public final class SystemMonitor: @unchecked Sendable {
 
 public enum ProcessControl {
     /// 结束进程：force=false 发 SIGTERM，true 发 SIGKILL。
-    /// 拒绝 pid <= 1、本进程、不属于当前用户的进程，以及会话关键进程（见 isCritical）；成功发送信号返回 true。
-    public static func terminate(pid: Int32, force: Bool) -> Bool {
-        ProcessSampler.terminate(pid: pid, force: force)
+    /// 拒绝 pid <= 1、本进程、不属于当前用户的进程，以及会话关键进程（见 isCritical）；
+    /// 给了 expectedStart 时，进程启动时刻对不上（pid 已被别的进程复用）也拒绝。成功发送信号返回 true。
+    public static func terminate(pid: Int32, force: Bool, expectedStart: UInt64? = nil) -> Bool {
+        ProcessSampler.terminate(pid: pid, force: force, expectedStart: expectedStart)
     }
 
     /// 结束后会让整个登录会话退出的进程（例如 loginwindow），界面不提供退出操作，terminate 也拒绝。
-    public static func isCritical(executablePath: String?) -> Bool {
+    /// 可执行文件路径读不到时（程序文件在运行中被更新替换）按进程名判断。
+    public static func isCritical(executablePath: String?, name: String? = nil) -> Bool {
+        if let name, ProcessSampler.criticalNames.contains(name) { return true }
         guard let path = executablePath else { return false }
         return ProcessSampler.criticalExecutables.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
+
+    /// 进程现在的启动时刻；进程不存在时为 nil。
+    public static func startTime(pid: Int32) -> UInt64? { ProcessSampler.startTime(pid) }
+
+    /// 进程现在的可执行文件路径；读不到时为 nil。
+    public static func executablePath(pid: Int32) -> String? { ProcessSampler.currentExecutablePath(pid) }
 }
 
 // MARK: - 扫描进度

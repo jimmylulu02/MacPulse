@@ -56,6 +56,12 @@ struct MonitorView: View {
                 .help(L("进程列表的排序方式", "Sort the process list"))
             }
         }
+        .alert(L("没能结束进程", "Couldn’t End Process"),
+               isPresented: Binding(get: { model.ui.processActionError != nil }, set: { if !$0 { model.ui.processActionError = nil } })) {
+            Button(L("好", "OK"), role: .cancel) { model.ui.processActionError = nil }
+        } message: {
+            Text(model.ui.processActionError ?? "")
+        }
         .confirmationDialog(processActionTitle,
                             isPresented: Binding(get: { model.ui.processActionPending != nil }, set: { if !$0 { model.ui.processActionPending = nil } })) {
             Button(model.ui.processActionPending?.force == true ? L("强制退出", "Force Quit") : L("结束进程", "End Process"), role: .destructive) {
@@ -233,7 +239,7 @@ struct MonitorView: View {
                         .menuIndicator(.hidden)
                         .frame(width: 28)
                         .accessibilityLabel(L("\(p.name) 的操作", "Actions for \(p.name)"))
-                        .disabled(p.user != NSUserName() || ProcessControl.isCritical(executablePath: p.executablePath))
+                        .disabled(p.user != NSUserName() || ProcessControl.isCritical(executablePath: p.executablePath, name: p.name))
                     }
                 }
             }

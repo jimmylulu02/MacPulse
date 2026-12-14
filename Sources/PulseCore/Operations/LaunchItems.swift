@@ -60,6 +60,8 @@ enum LaunchItems {
         guard item.plistURL.pathExtension.lowercased() == "plist", isRegularFile(item.plistURL),
               isValidLabel(item.label)
         else { throw RemovalError.unusualFile }
+        // 列表读出之后，同一路径可能被更新器写成了别的启动项：Label 对不上就停
+        guard plistLabel(at: item.plistURL) == item.label else { throw RemovalError.changed }
         let before = identity(of: item.plistURL)
         // 只有正在运行的服务确实是从这个文件加载的才停止它；
         // 同一个 Label 也可能来自 /Library/LaunchAgents，那就不去动它。
@@ -74,7 +76,10 @@ enum LaunchItems {
            canonicalPath(URL(fileURLWithPath: loaded)) == canonicalPath(item.plistURL) {
             _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run(timeout: 10)
         }
-        guard identity(of: item.plistURL) == before else { throw RemovalError.changed }
+        guard !isSymlink(library), !isSymlink(agentsURL),
+              canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
+              identity(of: item.plistURL) == before
+        else { throw RemovalError.changed }
         let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
         if let failure = result.failures.first {
             throw RemovalError.failed(failure.reason)
@@ -86,6 +91,14 @@ enum LaunchItems {
     static func isValidLabel(_ label: String) -> Bool {
         !label.isEmpty && label.count <= 512
             && !label.unicodeScalars.contains { $0 == "/" || CharacterSet.controlCharacters.contains($0) }
+    }
+
+    /// 读 plist 里的 Label；读不到为 nil。
+    static func plistLabel(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return dict["Label"] as? String
     }
 
     private static func identity(of url: URL) -> [UInt64]? {

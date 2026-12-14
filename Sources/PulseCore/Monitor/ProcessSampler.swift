@@ -25,7 +25,7 @@ final class ProcessSampler {
                     percent = 0
                 }
                 return ProcessSample(pid: pid, name: "", cpuPercent: percent, memoryBytes: usage.memory,
-                                     user: nil, executablePath: nil)
+                                     user: nil, executablePath: nil, startTime: usage.start)
             }
 
             previous = current
@@ -62,12 +62,17 @@ final class ProcessSampler {
         "/System/Library/CoreServices/loginwindow.app",
         "/sbin/launchd",
     ]
+    static let criticalNames: Set<String> = ["loginwindow", "launchd"]
 
-    static func terminate(pid: Int32, force: Bool) -> Bool {
+    static func terminate(pid: Int32, force: Bool, expectedStart: UInt64? = nil) -> Bool {
         guard pid > 1, pid != getpid(), bsdInfo(pid)?.pbi_uid == getuid() else { return false }
-        guard !ProcessControl.isCritical(executablePath: executablePath(pid)) else { return false }
+        if let expectedStart, startTime(pid) != expectedStart { return false }
+        guard !ProcessControl.isCritical(executablePath: executablePath(pid), name: processName(pid)) else { return false }
         return kill(pid, force ? SIGKILL : SIGTERM) == 0
     }
+
+    static func startTime(_ pid: pid_t) -> UInt64? { usage(pid)?.start }
+    static func currentExecutablePath(_ pid: pid_t) -> String? { executablePath(pid) }
 
 
     private struct Usage {

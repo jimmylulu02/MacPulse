@@ -103,3 +103,84 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     // 与 bundle id 同名的共享容器也不默认勾
     #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Group Containers/com.vendor.editor"), to: stable))
 }
+
+// 第三轮审查退回的问题
+
+@Test func fileChangedDuringScanIsNotTrusted() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-scan-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("render.mov")
+    try Data(repeating: 1, count: 100).write(to: file)
+    let current = try #require(FileIdentity.of(file)?.modifiedDate)
+    // 扫描时读到的修改时间和现在不同：扫描途中被改过，不记身份，删除会被拒绝
+    let stale = FileIdentity.snapshot([(url: file, scannedModified: current.addingTimeInterval(-3600))])
+    #expect(stale.isEmpty)
+    #expect(FileIdentity.partition([file], expected: stale).keep.isEmpty)
+    let fresh = FileIdentity.snapshot([(url: file, scannedModified: current)])
+    #expect(FileIdentity.partition([file], expected: fresh).keep == [file])
+    // 前后两次身份不同的不保留
+    let before = FileIdentity.snapshot([file])
+    try Data(repeating: 2, count: 5).write(to: file)
+    #expect(FileIdentity.stable(before: before, after: FileIdentity.snapshot([file])).isEmpty)
+}
+
+@MainActor
+@Test func duplicateCopyAddedAfterSelectionBlocksUninstall() {
+    let model = UninstallerModel()
+    let a = app("com.vendor.editor", path: "/Applications/Editor.app")
+    model.apps = [a]
+    model.selectedID = a.id
+    let item = leftover("/Users/u/Library/Application Support/com.vendor.editor")
+    model.leftovers = [item]
+    model.leftoverSelection = [item.id]
+    // 重新读取后多了一份同 id 的拷贝，但勾选还是旧的
+    model.apps.append(app("com.vendor.editor", path: "/Applications/Editor Beta.app"))
+    #expect(model.prepareUninstall() == nil)
+    #expect(model.leftoverSelection.isEmpty)
+    #expect(model.sharedIdentifierWarning)
+}
+
+@Test func bundleWithSwappedContentsIsRejected() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-bundle-\(UUID().uuidString)")
+    let bundle = dir.appendingPathComponent("A.app")
+    try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let info = bundle.appendingPathComponent("Contents/Info.plist")
+    try (["CFBundleIdentifier": "com.vendor.a"] as NSDictionary).write(to: info)
+    let expected = try #require(FileIdentity.of(bundle))
+    #expect(UninstallerModel.bundleStillMatches(bundle, expected: expected, bundleIdentifier: "com.vendor.a"))
+    // 外层目录不变，只把里面换成另一个应用
+    try (["CFBundleIdentifier": "com.vendor.b"] as NSDictionary).write(to: info)
+    #expect(!UninstallerModel.bundleStillMatches(bundle, expected: expected, bundleIdentifier: "com.vendor.a"))
+    // 换成指向别处的符号链接
+    let other = dir.appendingPathComponent("B.app")
+    try FileManager.default.moveItem(at: bundle, to: other)
+    try FileManager.default.createSymbolicLink(at: bundle, withDestinationURL: other)
+    #expect(!UninstallerModel.bundleStillMatches(bundle, expected: expected, bundleIdentifier: "com.vendor.b"))
+}
+
+@Test func processIdentityUsesStartTimeNotPath() throws {
+    // 自己启动一个子进程做实验，结束的也只是它
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["30"]
+    try child.run()
+    defer { if child.isRunning { child.terminate() } }
+    let pid = child.processIdentifier
+    let start = try #require(ProcessControl.startTime(pid: pid))
+    // 路径读不到（程序文件运行中被替换）也能认出是同一个进程
+    let noPath = ProcessSample(pid: pid, name: "sleep", cpuPercent: 0, memoryBytes: 0, user: NSUserName(),
+                               executablePath: nil, startTime: start)
+    #expect(AppModel.isSameProcess(noPath))
+    // 启动时刻对不上（pid 被复用）就拒绝；后端 terminate 也拒绝
+    var reused = noPath
+    reused.startTime = start &+ 1
+    #expect(!AppModel.isSameProcess(reused))
+    #expect(!ProcessControl.terminate(pid: pid, force: false, expectedStart: start &+ 1))
+    #expect(child.isRunning)
+    // 自己和会话关键进程一律拒绝
+    #expect(!AppModel.isSameProcess(ProcessSample(pid: getpid(), name: "x", cpuPercent: 0, memoryBytes: 0, user: nil,
+                                                  executablePath: nil, startTime: ProcessControl.startTime(pid: getpid()))))
+    #expect(ProcessControl.isCritical(executablePath: nil, name: "loginwindow"))
+}
