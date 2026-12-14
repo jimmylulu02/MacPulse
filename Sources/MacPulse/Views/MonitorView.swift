@@ -158,39 +158,23 @@ struct MonitorView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            let cards = MonitorDetailCards(s)
             VStack(alignment: .leading, spacing: 9) {
-                SectionTitle(title: s.battery == nil ? L("系统", "System") : L("电池", "Battery"))
-                GroupPanel {
-                    if let b = s.battery {
-                        kv(L("电量", "Charge"), Fmt.percent(b.level) + (b.isCharging ? L("（充电中）", " (charging)") : b.isPluggedIn ? L("（已接电源）", " (plugged in)") : ""))
-                        kv(L("最大容量", "Maximum Capacity"), b.health.map(Fmt.percent) ?? "—")
-                        kv(L("循环次数", "Cycle Count"), b.cycleCount.map(String.init) ?? "—")
-                        kv(L("电池状况", "Condition"), b.condition ?? "—")
-                        kv(L("温度", "Temperature"), b.temperature.map { String(format: "%.1f °C", $0) } ?? "—")
-                        kv(b.isCharging ? L("充满还需", "Time to Full") : L("剩余时间", "Time Remaining"), b.timeRemainingMinutes.map(Fmt.minutes) ?? "—", last: true)
-                    } else {
-                        kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
-                        kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
-                    }
-                }
+                SectionTitle(title: cards.systemTitle)
+                GroupPanel { rows(cards.systemRows) }
             }
             .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 9) {
-                // 没有电池时，开机时长和温度已经在左边的「系统」里，这里只放网络
-                let systemShownElsewhere = s.battery == nil
-                SectionTitle(title: systemShownElsewhere ? L("网络", "Network") : L("网络与系统", "Network and System"))
-                GroupPanel {
-                    kv(L("网卡", "Interface"), [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—"))
-                    kv(L("本机 IP", "Local IP"), s.network.localIPv4 ?? "—")
-                    kv(L("开机以来收", "Received"), Fmt.bytes(s.network.totalReceived))
-                    kv(L("开机以来发", "Sent"), Fmt.bytes(s.network.totalSent), last: systemShownElsewhere)
-                    if !systemShownElsewhere {
-                        kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
-                        kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
-                    }
-                }
+                SectionTitle(title: cards.networkTitle)
+                GroupPanel { rows(cards.networkRows) }
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func rows(_ rows: [MonitorDetailCards.Row]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
+            kv(r.key, r.value, last: i == rows.count - 1)
         }
     }
 
@@ -264,4 +248,50 @@ struct MonitorView: View {
 
 extension String {
     func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
+}
+
+/// 主窗口「详细数据」右边两张卡的标题和行。
+/// 开机时长、温度状态只放一处：没有电池时放在左边的「系统」卡（有电池时这张卡显示电池），
+/// 有电池时放在「网络与系统」卡。
+struct MonitorDetailCards {
+    struct Row: Equatable {
+        let key: String
+        let value: String
+    }
+
+    let systemTitle: String
+    let systemRows: [Row]
+    let networkTitle: String
+    let networkRows: [Row]
+
+    init(_ s: SystemSnapshot) {
+        let uptimeAndThermal = [
+            Row(key: L("已开机", "Uptime"), value: Fmt.uptime(s.uptime)),
+            Row(key: L("温度状态", "Thermal"), value: s.thermal.label),
+        ]
+        let network = [
+            Row(key: L("网卡", "Interface"), value: [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")),
+            Row(key: L("本机 IP", "Local IP"), value: s.network.localIPv4 ?? "—"),
+            Row(key: L("开机以来收", "Received"), value: Fmt.bytes(s.network.totalReceived)),
+            Row(key: L("开机以来发", "Sent"), value: Fmt.bytes(s.network.totalSent)),
+        ]
+        if let b = s.battery {
+            systemTitle = L("电池", "Battery")
+            systemRows = [
+                Row(key: L("电量", "Charge"), value: Fmt.percent(b.level) + (b.isCharging ? L("（充电中）", " (charging)") : b.isPluggedIn ? L("（已接电源）", " (plugged in)") : "")),
+                Row(key: L("最大容量", "Maximum Capacity"), value: b.health.map(Fmt.percent) ?? "—"),
+                Row(key: L("循环次数", "Cycle Count"), value: b.cycleCount.map(String.init) ?? "—"),
+                Row(key: L("电池状况", "Condition"), value: b.condition ?? "—"),
+                Row(key: L("温度", "Temperature"), value: b.temperature.map { String(format: "%.1f °C", $0) } ?? "—"),
+                Row(key: b.isCharging ? L("充满还需", "Time to Full") : L("剩余时间", "Time Remaining"), value: b.timeRemainingMinutes.map(Fmt.minutes) ?? "—"),
+            ]
+            networkTitle = L("网络与系统", "Network and System")
+            networkRows = network + uptimeAndThermal
+        } else {
+            systemTitle = L("系统", "System")
+            systemRows = uptimeAndThermal
+            networkTitle = L("网络", "Network")
+            networkRows = network
+        }
+    }
 }

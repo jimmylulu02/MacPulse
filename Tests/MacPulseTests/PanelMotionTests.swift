@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import MacPulse
 
@@ -12,9 +13,12 @@ func slowMotionFactorIsFiniteAndBounded(raw: String?, expected: Double) {
     #expect(value == expected, "\(raw ?? "nil")")
 }
 
-/// 打开「减弱动态效果」时，数字和进度条不做动画，换页只剩很短的淡入淡出。
-@Test func reduceMotionDropsValueAnimations() {
+/// 打开「减弱动态效果」时，数字和进度条不做动画，换页只剩 0.15 秒的淡入淡出；平时换页 0.35 秒、旧页 0.12 秒淡出、读数 0.4 秒。
+@Test func panelAnimationsHaveTheIntendedTiming() {
+    let k = PanelMotion.slowdown
     #expect(PanelMotion.value(reduceMotion: true) == nil)
-    #expect(PanelMotion.value(reduceMotion: false) != nil)
-    #expect(PanelMotion.page(reduceMotion: true) != PanelMotion.page(reduceMotion: false))
+    #expect(PanelMotion.value(reduceMotion: false) == .easeOut(duration: 0.4 * k))
+    #expect(PanelMotion.page(reduceMotion: true) == .easeOut(duration: 0.15 * k))
+    #expect(PanelMotion.page(reduceMotion: false) == .smooth(duration: 0.35 * k))
+    #expect(PanelMotion.exit == .easeOut(duration: 0.12 * k))
 }
