@@ -98,6 +98,7 @@ public struct AIQuotaReader: Sendable {
         guard lstat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & S_IXUSR != 0 else {
             return (.notFound, resolved)
         }
+        let aclBefore = aclSnapshot(resolved)
         guard info.st_uid == getuid(), info.st_mode & 0o022 == 0,
               volumeHonoursOwnership(resolved),
               !aclAllowsAny(at: resolved, of: fileChangePermissions),
@@ -105,7 +106,7 @@ public struct AIQuotaReader: Sendable {
               directoryChainIsSafe(from: realDirectory, allowSymlinks: false),
               launchPathIsSafe(for: resolved, name: name, realDirectory: realDirectory),
               // 权限位和 ACL 是分开读的：再读一次，确认这期间权限没被改过
-              metadataUnchanged(resolved, since: info) else {
+              metadataUnchanged(resolved, since: info), aclUnchanged(resolved, since: aclBefore) else {
             return (.unsafePermissions, resolved)
         }
         return (signatureSatisfies(path: resolved, requirement: requirement) ? .trusted : .badSignature, resolved)
@@ -151,11 +152,28 @@ public struct AIQuotaReader: Sendable {
         return String(decoding: bytes[(index + 1)...], as: UTF8.self)
     }
 
-    /// 和先前读到的比，类型、权限位、所有者、文件本身都没变。
+    /// 和先前读到的比，类型、权限位、所有者、所属组、文件本身都没变。
     static func metadataUnchanged(_ path: String, since before: stat) -> Bool {
         var after = stat()
         return lstat(path, &after) == 0 && after.st_mode == before.st_mode && after.st_uid == before.st_uid
-            && after.st_ino == before.st_ino && after.st_dev == before.st_dev
+            && after.st_gid == before.st_gid && after.st_ino == before.st_ino && after.st_dev == before.st_dev
+    }
+
+    /// 扩展 ACL 的文字形式，用来比较前后两次是否一样。没有 ACL 返回空字符串，读不出来返回 nil。
+    static func aclSnapshot(_ path: String) -> String? {
+        errno = 0
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT ? "" : nil }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var length = 0
+        guard let text = acl_to_text(acl, &length) else { return nil }
+        defer { acl_free(UnsafeMutableRawPointer(text)) }
+        return String(cString: text)
+    }
+
+    /// 检查期间只改了 ACL（权限位没动）也要发现：开始时和结束时的 ACL 必须一样。
+    static func aclUnchanged(_ path: String, since before: String?) -> Bool {
+        guard let before, let after = aclSnapshot(path) else { return false }
+        return after == before
     }
 
     /// 从 directory 一直到 /，每一层都只有自己或 root 能动。
@@ -165,6 +183,7 @@ public struct AIQuotaReader: Sendable {
         while true {
             var info = stat()
             guard lstat(current, &info) == 0, info.st_uid == getuid() || info.st_uid == 0 else { return false }
+            let aclBefore = aclSnapshot(current)
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 // 组或其他人能写的目录，只有带粘滞位时别人才动不了不属于他的文件
@@ -177,7 +196,7 @@ public struct AIQuotaReader: Sendable {
             if aclAllowsAny(at: current, of: directoryChangePermissions) { return false }
             if !volumeHonoursOwnership(current) { return false }
             // 权限位和 ACL 是分开读的：再读一次，确认这期间没被改过
-            if !metadataUnchanged(current, since: info) { return false }
+            if !metadataUnchanged(current, since: info) || !aclUnchanged(current, since: aclBefore) { return false }
             if current.utf8.elementsEqual("/".utf8) { return true }
             let parent = parentDirectory(of: current)
             guard parent.utf8.count < current.utf8.count else { return false }
@@ -371,8 +390,17 @@ public struct AIQuotaReader: Sendable {
     /// 这样即使 sessions 里有别的大目录，也不会先把遍历上限用光。
     static func newestFirst(_ names: [String]) -> [String] {
         func dated(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && $0.isNumber } }
-        // 数字按大小比：位数多的大，位数一样再按文字比（"10" 排在 "9" 前面）
-        let byNumber: (String, String) -> Bool = { $0.count != $1.count ? $0.count > $1.count : $0 > $1 }
+        // 数字按大小比：去掉开头的 0 后位数多的大，位数一样再按文字比（"10" 排在 "9" 前面，"9" 排在 "01" 前面）
+        func digits(_ name: String) -> Substring {
+            let trimmed = name.drop { $0 == "0" }
+            return trimmed.isEmpty ? "0" : trimmed
+        }
+        let byNumber: (String, String) -> Bool = { a, b in
+            let x = digits(a), y = digits(b)
+            if x.count != y.count { return x.count > y.count }
+            if x != y { return x > y }
+            return a > b
+        }
         return names.filter(dated).sorted(by: byNumber) + names.filter { !dated($0) }.sorted(by: >)
     }
 

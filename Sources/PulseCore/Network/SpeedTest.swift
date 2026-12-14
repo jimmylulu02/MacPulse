@@ -20,7 +20,8 @@ public enum SpeedTest {
 
     /// 在后台线程跑测速工具并解析输出。任务被取消时，取消回调里马上结束进程（不等后台线程发现）。
     /// 测试里用假的可执行文件代替 networkQuality。
-    static func run(executable: String, arguments: [String], timeout: TimeInterval) async -> Result<SpeedTestResult, SpeedTestError> {
+    /// 公开只是为了 App 里的「测速时退出」自检（QuitDrill）能用一个假的测速程序走完整流程。
+    public static func run(executable: String, arguments: [String], timeout: TimeInterval) async -> Result<SpeedTestResult, SpeedTestError> {
         let cancellation = Cancellation()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

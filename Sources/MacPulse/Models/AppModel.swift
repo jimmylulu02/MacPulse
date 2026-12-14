@@ -129,7 +129,7 @@ final class AppModel {
     let launch = LaunchItemsModel()
     let maintenance = MaintenanceModel()
     let ai = AIQuotaModel()
-    let speed = SpeedTestModel()
+    let speed = QuitDrill.isOn ? SpeedTestModel(runner: QuitDrill.runner) : SpeedTestModel()
     let ui = UIState()
 
     /// 菜单栏面板当前显示哪一页；面板关上时回到状态页。
@@ -148,6 +148,8 @@ final class AppModel {
 
     func start() {
         guard loop == nil else { return }
+        // 「测速时退出」自检：一启动就开始假测速
+        if QuitDrill.isOn { speed.start() }
         loop = Task { [weak self] in
             await self?.runLoop()
         }

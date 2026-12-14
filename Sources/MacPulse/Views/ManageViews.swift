@@ -237,8 +237,8 @@ struct LaunchItemsView: View {
 
     private var removeMessage: String {
         guard let item = pendingRemove else { return "" }
-        return L("会先停止这个后台程序（\(item.label)），再把它的配置文件移到废纸篓。放回原处并重新登录即可恢复。",
-                 "The background program (\(item.label)) stops and its file moves to the Trash. Put it back and log in again to restore it.")
+        return L("会先停止这个后台程序（\(item.label)），再把它的配置文件移到废纸篓。放回原处并重新登录即可恢复。\n配置文件：\(item.plistURL.path)",
+                 "The background program (\(item.label)) stops and its file moves to the Trash. Put it back and log in again to restore it.\nFile: \(item.plistURL.path)")
     }
 
     private func row(_ item: LaunchItem) -> some View {
@@ -285,7 +285,7 @@ struct LaunchItemsView: View {
                 .accessibilityLabel(L("\(owner.fullName) 的操作", "Actions for \(owner.fullName)"))
         }
         .padding(.vertical, 3)
-        .help("\(item.label)\n\(item.programPath ?? L("（没有写明程序）", "(no program specified)"))")
+        .help("\(item.label)\n\(item.programPath ?? L("（没有写明程序）", "(no program specified)"))\n\(item.plistURL.path)")
     }
 
     /// 应用图标；没有应用时用符号。有风险时右下角加一个橙色提示。
@@ -376,7 +376,7 @@ struct SecurityView: View {
                                 Spacer()
                                 Button(L("查看", "Review")) { model.selection = .launchItems }.buttonStyle(.link)
                             }
-                            .help("\(i.label)\n\(i.programPath ?? L("（没有写明程序）", "(no program specified)"))")
+                            .help("\(i.label)\n\(i.programPath ?? L("（没有写明程序）", "(no program specified)"))\n\(i.plistURL.path)")
                         }
                     }
                 }
