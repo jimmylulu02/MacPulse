@@ -46,9 +46,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 关掉主窗口后继续在菜单栏运行。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// 退出时停掉正在进行的测速：取消回调会当场结束 networkQuality，不留下还在跑的测速进程。
+    /// 退出前先停掉测速和 AI 额度查询，等它们收好尾再退出（最多等 3 秒），不留下还在跑的子进程。
+    /// 等待在主线程的异步任务里进行，不会卡住界面。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            let model = AppModel.shared
+            guard model.speed.running || !model.ai.loading.isEmpty else { return .terminateNow }
+            model.ai.cancelAll()
+            Task { @MainActor in
+                async let speed: Void = model.speed.stopAndWait(timeout: .seconds(3))
+                async let quota = model.ai.waitUntilIdle(timeout: .seconds(3))
+                _ = await (speed, quota)
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+
+    /// 最后的保险：退出时再取消一次。取消回调会当场结束 networkQuality 和 agy。
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { AppModel.shared.speed.cancel() }
+        MainActor.assumeIsolated {
+            AppModel.shared.speed.cancel()
+            AppModel.shared.ai.cancelAll()
+        }
     }
 }
 

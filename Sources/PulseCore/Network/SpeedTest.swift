@@ -61,9 +61,10 @@ public enum SpeedTest {
     }
 
     /// networkQuality 出错时 JSON 里带 error_code（NSURLError 的代码）。
+    /// 不是整数或超出 Int 范围（例如 1e20）时当成没有代码，不能让转换崩溃。
     static func errorCode(json: Data) -> Int? {
         guard let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return nil }
-        return number(object["error_code"]).map { Int($0) }
+        return number(object["error_code"]).flatMap { Int(exactly: $0) }
     }
 
     /// 把常见的出错代码说成人话。
@@ -144,19 +145,27 @@ public enum SpeedTest {
     }
 
     /// 结束进程：先请它退出（SIGTERM），过了 grace 秒还在就强制结束（SIGKILL）。
+    /// 等待用单调时钟计时，改系统时间不会把等待拉长。
     static func stop(_ process: Process, grace: TimeInterval = 2) {
         guard process.isRunning else { return }
         process.terminate()
-        let giveUp = Date().addingTimeInterval(grace)
-        while process.isRunning, Date() < giveUp { usleep(20_000) }
+        let giveUp = DispatchTime.now() + grace
+        while process.isRunning, DispatchTime.now() < giveUp { usleep(20_000) }
         guard process.isRunning else { return }
         kill(process.processIdentifier, SIGKILL)
-        let reaped = Date().addingTimeInterval(1)
-        while process.isRunning, Date() < reaped { usleep(10_000) }
+        let reaped = DispatchTime.now() + 1.0
+        while process.isRunning, DispatchTime.now() < reaped { usleep(10_000) }
     }
 
+    /// 输出最多收 1 MiB（networkQuality 的 JSON 只有几 KB），超过就当测速失败。
+    static let outputLimit = 1 << 20
+
+    /// 输出超过上限时抛出。
+    struct OutputTooLarge: Error {}
+
     static func readOutput(_ handle: FileHandle, from process: Process, until deadline: DispatchTime,
-                           cancellation: Cancellation, drainTime: TimeInterval = 1) throws -> Data? {
+                           cancellation: Cancellation, drainTime: TimeInterval = 1,
+                           limit: Int = outputLimit) throws -> Data? {
         let descriptor = handle.fileDescriptor
         var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         var buffer = [UInt8](repeating: 0, count: 8192)
@@ -167,16 +176,15 @@ public enum SpeedTest {
         // 边跑边读，每次最多等 100 毫秒，以便及时响应取消。
         while !cancellation.isCancelled {
             let now = DispatchTime.now()
+            // 每一轮都看进程是否已结束：一结束就开始计时，子进程一直往管道里写也拖不住
+            if drainDeadline == nil, !process.isRunning { drainDeadline = now + drainTime }
             if let drainDeadline, now >= drainDeadline { break }
             guard now < deadline else { return nil }
             let end = drainDeadline.map { min($0, deadline) } ?? deadline
             let remaining = end.uptimeNanoseconds - now.uptimeNanoseconds
             let milliseconds = Int32(min(100, (remaining - 1) / 1_000_000 + 1))
             let ready = poll(&event, 1, milliseconds)
-            if ready == 0 {
-                if drainDeadline == nil, !process.isRunning { drainDeadline = DispatchTime.now() + drainTime }
-                continue
-            }
+            if ready == 0 { continue }
             if ready < 0 {
                 if errno == EINTR { continue }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -187,6 +195,8 @@ public enum SpeedTest {
                 if errno == EINTR { continue }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            // 输出多得不正常：不再读，免得占满内存
+            guard data.count + count <= limit else { throw OutputTooLarge() }
             data.append(contentsOf: buffer.prefix(count))
         }
         return cancellation.isCancelled ? nil : data
