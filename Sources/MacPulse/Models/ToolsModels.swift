@@ -7,33 +7,72 @@ import PulseCore
 @MainActor
 @Observable
 final class AIQuotaModel {
+    typealias Fetch = @Sendable (AIProvider) async -> Result<AIQuota, AIQuotaError>
+
+    /// 同一个来源一分钟内不重复查（Claude 的接口有频率限制）。
+    static let throttleSeconds: Duration = .seconds(60)
+
     private(set) var results: [AIProvider: Result<AIQuota, AIQuotaError>] = [:]
     private(set) var loading: Set<AIProvider> = []
+    /// 最近一次拿到结果的时间（「查询于 …」）。
     private(set) var lastRefresh: Date?
-    private let reader = AIQuotaReader()
 
-    /// 打开额度页时调用。一分钟内重复打开不再查（Claude 的接口有频率限制）；点「刷新」时 force。
-    func refresh(force: Bool = false) async {
-        guard loading.isEmpty else { return }
-        if !force, let last = lastRefresh, Date().timeIntervalSince(last) < 60 { return }
-        lastRefresh = Date()
-        loading = Set(AIProvider.allCases)
-        let reader = self.reader
-        await withTaskGroup(of: (AIProvider, Result<AIQuota, AIQuotaError>).self) { group in
-            for provider in AIProvider.allCases {
-                group.addTask {
-                    switch provider {
-                    case .claude: return (provider, await reader.claude())
-                    case .codex: return (provider, await reader.codex())
-                    case .gemini: return (provider, await reader.gemini())
-                    }
-                }
-            }
-            // 谁先回来先显示谁
-            for await (provider, result) in group {
-                results[provider] = result
-                loading.remove(provider)
-            }
+    private let fetch: Fetch
+    private let clock: @MainActor () -> ContinuousClock.Instant
+    /// 查询由模型自己持有：页面关掉也不会被取消，回来后结果照样显示。
+    @ObservationIgnored private var tasks: [AIProvider: Task<Void, Never>] = [:]
+    /// 每个来源上次拿到结果的时刻（单调时钟，改系统时间不影响）。
+    @ObservationIgnored private var answeredAt: [AIProvider: ContinuousClock.Instant] = [:]
+    /// 已经因为「重置时间到了」补查过的那个重置时间，同一个时间只补查一次。
+    @ObservationIgnored private var refreshedForReset: [AIProvider: Date] = [:]
+
+    init(fetch: @escaping Fetch = { await AIQuotaModel.read($0) },
+         clock: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+        self.fetch = fetch
+        self.clock = clock
+    }
+
+    nonisolated static func read(_ provider: AIProvider) async -> Result<AIQuota, AIQuotaError> {
+        let reader = AIQuotaReader()
+        switch provider {
+        case .claude: return await reader.claude()
+        case .codex: return await reader.codex()
+        case .gemini: return await reader.gemini()
+        }
+    }
+
+    /// 三个来源都在查的时候才不能点「刷新」。
+    var allLoading: Bool { AIProvider.allCases.allSatisfy(loading.contains) }
+
+    /// 打开额度页时调用，不会因为页面消失而中断。正在查的来源跳过；一分钟内查过的不再查，
+    /// 除非它显示的重置时间已经过了。
+    func refreshIfNeeded(now: Date = Date()) {
+        for provider in AIProvider.allCases where !loading.contains(provider) {
+            if startIfResetPassed(provider, now: now) { continue }
+            if let last = answeredAt[provider], clock() - last < Self.throttleSeconds { continue }
+            start(provider)
+        }
+    }
+
+    /// 页面开着时定时调用：只补查重置时间已经过了的来源（每个重置时间最多一次）。
+    func refreshExpiredWindows(now: Date = Date()) {
+        for provider in AIProvider.allCases where !loading.contains(provider) {
+            _ = startIfResetPassed(provider, now: now)
+        }
+    }
+
+    /// 点「刷新」：不管一分钟的限制，但正在查的来源不重复查。
+    func refresh(force: Bool = false) {
+        guard force else { return refreshIfNeeded() }
+        for provider in AIProvider.allCases where !loading.contains(provider) {
+            start(provider)
+        }
+    }
+
+    /// 测试用：等当前所有查询结束。
+    func waitUntilIdle() async {
+        while let task = tasks.values.first {
+            await task.value
         }
     }
 
@@ -41,6 +80,34 @@ final class AIQuotaModel {
     func setResults(_ values: [AIProvider: Result<AIQuota, AIQuotaError>], at date: Date) {
         results = values
         lastRefresh = date
+    }
+
+    private func startIfResetPassed(_ provider: AIProvider, now: Date) -> Bool {
+        guard case .success(let quota)? = results[provider],
+              let passed = quota.windows.compactMap(\.resetsAt).filter({ $0 <= now }).min(),
+              refreshedForReset[provider] != passed else { return false }
+        refreshedForReset[provider] = passed
+        start(provider)
+        return true
+    }
+
+    private func start(_ provider: AIProvider) {
+        loading.insert(provider)
+        let fetch = self.fetch
+        tasks[provider] = Task { [weak self] in
+            let result = await fetch(provider)
+            self?.finish(provider, with: result, cancelled: Task.isCancelled)
+        }
+    }
+
+    private func finish(_ provider: AIProvider, with result: Result<AIQuota, AIQuotaError>, cancelled: Bool) {
+        loading.remove(provider)
+        tasks[provider] = nil
+        // 被取消的查询（例如 App 退出）不算结果，保留原来显示的内容
+        guard !cancelled else { return }
+        results[provider] = result
+        answeredAt[provider] = clock()
+        lastRefresh = Date()
     }
 
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {

@@ -22,8 +22,12 @@ enum ClaudeUsage {
     }
 
     static func fetch(now: Date) async -> Result<AIQuota, AIQuotaError> {
-        // 钥匙串可能弹授权窗口，等用户点的时候不能卡住调用方线程
-        let credentials = await Task.detached(priority: .userInitiated) { readCredentials() }.value
+        // 钥匙串可能弹授权窗口，用户不点就一直等，所以放在独立的线程上，不占用 Swift 并发的线程
+        let credentials = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: readCredentials())
+            }
+        }
         let creds: Credentials
         switch credentials {
         case .found(let c): creds = c
@@ -36,17 +40,20 @@ enum ClaudeUsage {
         if let expires = creds.expiresAt, expires <= now {
             return .failure(.failed(expiredMessage))
         }
+        return await query(creds, now: now)
+    }
 
+    /// 用登录信息查一次额度。configuration 只在测试里换（接上假的网络）。
+    static func query(_ creds: Credentials, now: Date,
+                      configuration: URLSessionConfiguration = makeConfiguration()) async -> Result<AIQuota, AIQuotaError> {
+        if Task.isCancelled { return .failure(.failed(cancelledMessage)) }
         var request = URLRequest(url: endpoint, timeoutInterval: 15)
         request.httpMethod = "GET"
         request.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("MacPulse", forHTTPHeaderField: "User-Agent")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        let session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         let data: Data
@@ -54,19 +61,48 @@ enum ClaudeUsage {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
+            if isCancellation(error) { return .failure(.failed(cancelledMessage)) }
             return .failure(.failed(tr("连不上 Anthropic，请检查网络", "Couldn’t reach Anthropic. Check your network.")))
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        switch status {
-        case 200: break
-        case 401, 403: return .failure(.failed(expiredMessage))
-        case 429: return .failure(.failed(tr("查询太频繁，过一会儿再看", "Too many requests. Try again in a while.")))
-        default: return .failure(.failed(tr("Anthropic 返回了错误（\(status)）", "Anthropic returned an error (\(status))")))
+        if let problem = statusProblem((response as? HTTPURLResponse)?.statusCode ?? 0) {
+            return .failure(.failed(problem))
         }
         guard let quota = parse(json: data, now: now, plan: creds.plan) else {
             return .failure(.failed(tr("额度数据的格式看不懂，可能接口改了", "The usage data has an unexpected format")))
         }
         return .success(quota)
+    }
+
+    /// 只读、不缓存、不存 Cookie；单次请求 15 秒、整个查询最多 20 秒。
+    static func makeConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        return configuration
+    }
+
+    /// 查询被取消（比如 App 退出）。界面会忽略这种结果，不当成网络问题。
+    static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    static var cancelledMessage: String {
+        tr("查询已取消", "The check was cancelled")
+    }
+
+    /// HTTP 状态码对应的问题；200 返回 nil。
+    static func statusProblem(_ status: Int) -> String? {
+        switch status {
+        case 200: return nil
+        case 300..<400:
+            return tr("Anthropic 的接口把请求转到了别的地址，出于安全没有跟过去",
+                      "Anthropic’s server tried to send the request somewhere else, so MacPulse stopped for safety")
+        case 401, 403: return expiredMessage
+        case 429: return tr("查询太频繁，过一会儿再看", "Too many requests. Try again in a while.")
+        default: return tr("Anthropic 返回了错误（\(status)）", "Anthropic returned an error (\(status))")
+        }
     }
 
     static var expiredMessage: String {
@@ -80,7 +116,7 @@ enum ClaudeUsage {
         var windows: [QuotaWindow] = []
         for (key, kind) in [("five_hour", QuotaWindowKind.fiveHour), ("seven_day", .weekly)] {
             guard let window = root[key] as? [String: Any],
-                  let used = (window["utilization"] as? NSNumber)?.doubleValue else { continue }
+                  let used = AIQuotaReader.number(window["utilization"]) else { continue }
             var remaining = min(max(1 - used / 100, 0), 1)
             var resets = (window["resets_at"] as? String).flatMap(parseDate)
             if let r = resets, r <= now { remaining = 1; resets = nil }
@@ -104,7 +140,7 @@ enum ClaudeUsage {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let oauth = root["claudeAiOauth"] as? [String: Any],
               let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
-        let expires = (oauth["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        let expires = AIQuotaReader.number(oauth["expiresAt"]).map { Date(timeIntervalSince1970: $0 / 1000) }
         return Credentials(accessToken: token, expiresAt: expires, plan: oauth["subscriptionType"] as? String)
     }
 
@@ -128,5 +164,14 @@ enum ClaudeUsage {
         default:
             return .unreadable
         }
+    }
+}
+
+/// 不跟随重定向：登录信息只发给 api.anthropic.com。遇到重定向就把 3xx 当成最终结果。
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

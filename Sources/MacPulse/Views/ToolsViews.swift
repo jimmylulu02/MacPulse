@@ -20,16 +20,19 @@ struct AIQuotaList: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        Task { await ai.refresh(force: true) }
+                        ai.refresh(force: true)
                     } label: {
                         Label(L("刷新", "Refresh"), systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(!ai.loading.isEmpty)
+                    .disabled(ai.allLoading)
                 }
             }
+            // 显示中的重置时间过了，就补查那一家
+            .onChange(of: context.date) { _, date in ai.refreshExpiredWindows(now: date) }
         }
-        .task { await ai.refresh() }
+        // 查询归模型所有，页面关掉不会中断
+        .task { ai.refreshIfNeeded() }
     }
 
     @ViewBuilder
@@ -66,14 +69,21 @@ struct AIQuotaList: View {
         }
     }
 
+    /// 显示的剩余比例：重置时间已经过了就按已重置（100%），不再显示旧的百分比。
+    static func remainingShown(_ w: QuotaWindow, now: Date) -> Double {
+        if let reset = w.resetsAt, reset <= now { return 1 }
+        return w.remainingFraction
+    }
+
     private func windowRow(_ w: QuotaWindow, now: Date) -> some View {
-        let tone: Tone = w.remainingFraction <= 0.1 ? .critical : w.remainingFraction <= 0.25 ? .warning : .ok
+        let remaining = Self.remainingShown(w, now: now)
+        let tone: Tone = remaining <= 0.1 ? .critical : remaining <= 0.25 ? .warning : .ok
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text(w.kind == .fiveHour ? L("5 小时", "5-hour") : L("本周", "Weekly"))
                     .frame(width: 52, alignment: .leading)
-                LevelBar(value: w.remainingFraction, tone: tone)
-                Text(L("剩 \(Fmt.percent(w.remainingFraction))", "\(Fmt.percent(w.remainingFraction)) left"))
+                LevelBar(value: remaining, tone: tone)
+                Text(L("剩 \(Fmt.percent(remaining))", "\(Fmt.percent(remaining)) left"))
                     .fontWeight(.semibold).monospacedDigit()
                     .frame(width: 70, alignment: .trailing)
             }

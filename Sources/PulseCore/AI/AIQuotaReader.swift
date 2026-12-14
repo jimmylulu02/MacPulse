@@ -1,9 +1,29 @@
 import CoreFoundation
+import Darwin
 import Foundation
+import Security
 
 /// 读取 AI 工具的剩余额度。只读本机文件或运行本机命令，不写任何东西。
 public struct AIQuotaReader: Sendable {
     let home: URL
+    /// agy 必须满足的代码签名要求。测试里换成临时签名的替身。
+    var agyRequirement = AIQuotaReader.googleAgyRequirement
+    /// 遍历 ~/.codex/sessions 时最多看这么多项，目录再大也不会一直扫下去。
+    var codexEntryLimit = 20_000
+
+    /// Google LLC 的开发者 ID（Team ID EQHXZ8M8AV）签名，由 Apple 签发的证书链担保。
+    static let googleAgyRequirement = #"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV""#
+
+    /// 运行 agy 之前的检查结果。
+    enum AgyCheck: Equatable, Sendable {
+        case trusted
+        /// 不存在，或者不是普通的可执行文件（目录、符号链接等）。
+        case notFound
+        /// 不归当前用户所有，或者别人也能改它。
+        case unsafePermissions
+        /// 没有签名，或者签名不是 Google 的。
+        case badSignature
+    }
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -18,24 +38,58 @@ public struct AIQuotaReader: Sendable {
         }
     }
 
-    /// Gemini：运行 ~/.gemini/bin/agy usage --json。
+    /// Gemini：运行 ~/.gemini/bin/agy usage --json。运行前先确认它是 Google 签名、只有自己能改的普通文件。
     public func gemini(now: Date = Date()) async -> Result<AIQuota, AIQuotaError> {
         let executable = home.appendingPathComponent(".gemini/bin/agy").path
-        let isExecutable = await withCheckedContinuation { continuation in
+        let requirement = agyRequirement
+        let check = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: FileManager.default.isExecutableFile(atPath: executable))
+                continuation.resume(returning: Self.isTrustedAgy(at: executable, requirement: requirement))
             }
         }
-        guard isExecutable else { return .failure(.notInstalled) }
+        switch check {
+        case .trusted:
+            break
+        case .notFound:
+            return .failure(.notInstalled)
+        case .unsafePermissions:
+            return .failure(.failed(tr("Gemini 命令行工具的文件权限不安全（别人也能改它），出于安全没有运行它",
+                                       "The Gemini command-line tool can be changed by other users, so MacPulse didn’t run it")))
+        case .badSignature:
+            return .failure(.failed(tr("Gemini 命令行工具的签名对不上，出于安全没有运行它",
+                                       "The Gemini command-line tool isn’t signed as expected, so MacPulse didn’t run it")))
+        }
 
         let result = await SystemCommand(executable: executable, arguments: ["usage", "--json"])
-            .run(timeout: 20)
+            .run(timeout: 20, discardStandardError: true, terminateOnCancel: true, killAfterTimeout: true)
         guard result.succeeded,
               let start = result.output.firstIndex(of: "{"), let end = result.output.lastIndex(of: "}"), start < end,
               let quota = Self.parseAgyUsage(json: Data(result.output[start...end].utf8), now: now) else {
             return .failure(.failed(tr("读取 Gemini 额度失败", "Couldn’t read Gemini usage")))
         }
         return .success(quota)
+    }
+
+    /// 检查 agy：必须是普通文件（不是符号链接、目录）且可执行，归当前用户所有、组和其他人不能写，
+    /// 并且代码签名满足 requirement。只看文件，不运行它。
+    static func isTrustedAgy(at path: String, requirement: String = googleAgyRequirement) -> AgyCheck {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & S_IXUSR != 0 else {
+            return .notFound
+        }
+        guard info.st_uid == getuid(), info.st_mode & 0o022 == 0 else { return .unsafePermissions }
+        return signatureSatisfies(path: path, requirement: requirement) ? .trusted : .badSignature
+    }
+
+    /// 文件的代码签名有效，并且满足给定的要求。
+    static func signatureSatisfies(path: String, requirement: String) -> Bool {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess,
+              let code else { return false }
+        var compiled: SecRequirement?
+        guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess,
+              let compiled else { return false }
+        return SecStaticCodeCheckValidity(code, [], compiled) == errSecSuccess
     }
 
     /// Claude：用 Claude Code 存在钥匙串里的登录信息查 /usage 用的接口（见 ClaudeUsage）。
@@ -53,16 +107,17 @@ public struct AIQuotaReader: Sendable {
         let parsedWindows = [limits["primary"], limits["secondary"]].compactMap { value -> QuotaWindow? in
             guard let window = value as? JSONObject,
                   let minutes = number(window["window_minutes"]),
-                  let used = number(window["used_percent"]),
-                  let reset = number(window["resets_at"]) else { return nil }
+                  let used = number(window["used_percent"]) else { return nil }
             let kind: QuotaWindowKind
             switch minutes {
-            case ...720: kind = .fiveHour
+            case 1...720: kind = .fiveHour
             case 7200...: kind = .weekly
             default: return nil
             }
-            return quotaWindow(kind, remaining: 1 - used / 100,
-                               reset: Date(timeIntervalSince1970: reset), now: now)
+            // 没有重置时间或早于 2000 年：重置时间未知，窗口照样显示。
+            let reset = number(window["resets_at"]).map { Date(timeIntervalSince1970: $0) }
+                .flatMap { $0 >= earliestReset ? $0 : nil }
+            return quotaWindow(kind, remaining: 1 - used / 100, reset: reset, now: now)
         }
         let windows = orderedWindows(parsedWindows)
         guard !windows.isEmpty else { return nil }
@@ -82,8 +137,6 @@ public struct AIQuotaReader: Sendable {
               }),
               let buckets = group["buckets"] as? [Any] else { return nil }
 
-        // 早于 2000 年的时间表示重置时间未知。
-        let earliestReset = Date(timeIntervalSince1970: 946_684_800)
         let parsedWindows = buckets.compactMap { value -> QuotaWindow? in
             guard let bucket = value as? JSONObject,
                   let remaining = number(bucket["remaining_fraction"]) else { return nil }
@@ -103,6 +156,9 @@ public struct AIQuotaReader: Sendable {
 
     private typealias JSONObject = [String: Any]
 
+    /// 早于 2000 年的时间表示重置时间未知。
+    private static let earliestReset = Date(timeIntervalSince1970: 946_684_800)
+
     private func readCodex(now: Date) -> Result<AIQuota, AIQuotaError> {
         let manager = FileManager.default
         let codex = home.appendingPathComponent(".codex", isDirectory: true)
@@ -114,8 +170,13 @@ public struct AIQuotaReader: Sendable {
                                                errorHandler: { _, _ in true }) else { return .failure(.noData) }
         let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
         var files: [(url: URL, modified: Date)] = []
-        for case let url as URL in entries where url.pathExtension == "jsonl" {
-            guard let metadata = try? url.resourceValues(forKeys: keys),
+        var visited = 0
+        for case let url as URL in entries {
+            visited += 1
+            if visited > codexEntryLimit { break }
+            let name = url.lastPathComponent
+            guard name.hasPrefix("rollout-"), name.hasSuffix(".jsonl"),
+                  let metadata = try? url.resourceValues(forKeys: keys),
                   metadata.isRegularFile == true,
                   let modified = metadata.contentModificationDate, modified >= cutoff else { continue }
             files.append((url, modified))
@@ -131,7 +192,7 @@ public struct AIQuotaReader: Sendable {
     }
 
     private static func readCodexTail(from url: URL, now: Date) throws -> AIQuota? {
-        let handle = try FileHandle(forReadingFrom: url)
+        guard let handle = openRegularFile(url.path) else { return nil }
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         let count = min(size, 4 * 1024 * 1024)
@@ -158,7 +219,20 @@ public struct AIQuotaReader: Sendable {
         return nil
     }
 
-    private static func number(_ value: Any?) -> Double? {
+    /// 只读普通文件：不跟随符号链接，遇到管道等特殊文件不会卡住。
+    static func openRegularFile(_ path: String) -> FileHandle? {
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            close(descriptor)
+            return nil
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    /// JSON 里的数字：不接受 true/false，也不接受无穷大或 NaN。
+    static func number(_ value: Any?) -> Double? {
         guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
               value.doubleValue.isFinite else { return nil }
         return value.doubleValue

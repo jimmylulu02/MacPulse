@@ -1,0 +1,205 @@
+import Foundation
+import Testing
+@testable import MacPulse
+@testable import PulseCore
+
+// AI 额度页的刷新规则和显示规则。查询全部是假的，不读钥匙串、不运行 agy。
+
+private actor FetchLog {
+    private var counts: [AIProvider: Int] = [:]
+    func record(_ provider: AIProvider) { counts[provider, default: 0] += 1 }
+    func count(_ provider: AIProvider) -> Int { counts[provider] ?? 0 }
+    func all() -> [Int] { AIProvider.allCases.map { counts[$0] ?? 0 } }
+}
+
+/// 一直等到 open() 才放行的闸门。
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow = lock.withLock { () -> Bool in
+                if isOpen { return true }
+                waiting.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isOpen = true
+            defer { waiting = [] }
+            return waiting
+        }
+        toResume.forEach { $0.resume() }
+    }
+}
+
+@MainActor
+private final class FakeClock {
+    var now = ContinuousClock.now
+}
+
+@MainActor
+private func eventually(_ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+@MainActor
+@Test func quotaRefreshIsThrottledPerProviderOnAMonotonicClock() async {
+    let log = FetchLog()
+    let clock = FakeClock()
+    let model = AIQuotaModel(fetch: { provider in
+        await log.record(provider)
+        return .failure(.noData)
+    }, clock: { clock.now })
+
+    model.refreshIfNeeded()
+    #expect(model.loading == Set(AIProvider.allCases))
+    #expect(model.allLoading)
+    await model.waitUntilIdle()
+    #expect(model.loading.isEmpty)
+    #expect(await log.all() == [1, 1, 1])
+
+    clock.now += .seconds(59)
+    model.refreshIfNeeded()
+    await model.waitUntilIdle()
+    #expect(await log.all() == [1, 1, 1])
+
+    clock.now += .seconds(2)
+    model.refreshIfNeeded()
+    await model.waitUntilIdle()
+    #expect(await log.all() == [2, 2, 2])
+
+    // 「刷新」按钮不受一分钟限制
+    model.refresh(force: true)
+    await model.waitUntilIdle()
+    #expect(await log.all() == [3, 3, 3])
+}
+
+@MainActor
+@Test func aProviderStillLoadingIsSkippedWhileTheOthersRefresh() async {
+    let log = FetchLog()
+    let clock = FakeClock()
+    let claudeGate = Gate()
+    let model = AIQuotaModel(fetch: { provider in
+        await log.record(provider)
+        if provider == .claude { await claudeGate.wait() }
+        return .failure(.noData)
+    }, clock: { clock.now })
+
+    model.refreshIfNeeded()
+    #expect(await eventually { model.loading == [.claude] })
+    #expect(!model.allLoading)
+    #expect(model.results[.claude] == nil)
+    #expect(model.results[.codex] == .failure(.noData))
+
+    // Claude 还在等（比如钥匙串窗口没点），刷新其他两家
+    model.refresh(force: true)
+    #expect(model.allLoading)
+    #expect(await eventually { model.loading == [.claude] })
+    #expect(await log.count(.claude) == 1)
+    #expect(await log.count(.codex) == 2)
+    #expect(await log.count(.gemini) == 2)
+
+    // 一分钟后自动刷新也跳过还在查的 Claude
+    clock.now += .seconds(61)
+    model.refreshIfNeeded()
+    #expect(await eventually { model.loading == [.claude] })
+    #expect(await log.count(.claude) == 1)
+    #expect(await log.count(.codex) == 3)
+
+    claudeGate.open()
+    await model.waitUntilIdle()
+    #expect(model.results[.claude] == .failure(.noData))
+    #expect(await log.count(.claude) == 1)
+}
+
+@MainActor
+@Test func checkedAtIsSetWhenResultsArriveNotWhenTheRequestStarts() async {
+    let gate = Gate()
+    let model = AIQuotaModel(fetch: { _ in
+        await gate.wait()
+        return .failure(.noData)
+    })
+    model.refreshIfNeeded()
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(model.lastRefresh == nil)
+    let opened = Date()
+    gate.open()
+    await model.waitUntilIdle()
+    let checked = model.lastRefresh
+    #expect(checked != nil)
+    #expect(checked.map { $0 >= opened } == true)
+}
+
+@MainActor
+@Test func aPassedResetTimeRefreshesThatProviderOnceDespiteTheThrottle() async {
+    let log = FetchLog()
+    let clock = FakeClock()
+    let start = Date()
+    let reset = start.addingTimeInterval(60)
+    // Codex 的数据来自本地日志，补查后可能还是同一个（已过的）重置时间
+    let codex = AIQuota(provider: .codex, windows: [
+        QuotaWindow(kind: .fiveHour, remainingFraction: 0.05, resetsAt: reset),
+        QuotaWindow(kind: .weekly, remainingFraction: 0.5, resetsAt: start.addingTimeInterval(86_400)),
+    ], asOf: start, plan: nil)
+    let model = AIQuotaModel(fetch: { provider in
+        await log.record(provider)
+        return provider == .codex ? .success(codex) : .failure(.noData)
+    }, clock: { clock.now })
+
+    model.refreshIfNeeded(now: start)
+    await model.waitUntilIdle()
+    #expect(await log.all() == [1, 1, 1])
+
+    // 还没到重置时间：一分钟内不再查
+    model.refreshExpiredWindows(now: start.addingTimeInterval(30))
+    model.refreshIfNeeded(now: start.addingTimeInterval(30))
+    await model.waitUntilIdle()
+    #expect(await log.all() == [1, 1, 1])
+
+    // 过了重置时间：只补查 Codex，不管一分钟的限制
+    model.refreshExpiredWindows(now: start.addingTimeInterval(61))
+    await model.waitUntilIdle()
+    #expect(await log.count(.codex) == 2)
+    #expect(await log.count(.claude) == 1)
+    #expect(await log.count(.gemini) == 1)
+
+    // 同一个重置时间只补查一次
+    model.refreshExpiredWindows(now: start.addingTimeInterval(91))
+    model.refreshIfNeeded(now: start.addingTimeInterval(91))
+    await model.waitUntilIdle()
+    #expect(await log.count(.codex) == 2)
+}
+
+@MainActor
+@Test func aWindowPastItsResetTimeShowsAsFullyReset() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let window = { (reset: Date?) in QuotaWindow(kind: .fiveHour, remainingFraction: 0.12, resetsAt: reset) }
+    #expect(AIQuotaList.remainingShown(window(now.addingTimeInterval(-1)), now: now) == 1)
+    #expect(AIQuotaList.remainingShown(window(now), now: now) == 1)
+    #expect(AIQuotaList.remainingShown(window(now.addingTimeInterval(1)), now: now) == 0.12)
+    #expect(AIQuotaList.remainingShown(window(nil), now: now) == 0.12)
+    // 文案和进度条一致
+    #expect(Fmt.resetText(now.addingTimeInterval(-1), now: now) == L("已重置", "Reset"))
+    #expect(Fmt.resetText(now, now: now) == L("已重置", "Reset"))
+    #expect(Fmt.resetText(now.addingTimeInterval(1), now: now) == L("即将重置", "Resets soon"))
+}
+
+@Test func resetTextDropsZeroMinutes() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    #expect(Fmt.resetText(now.addingTimeInterval(2 * 3600), now: now) == L("2 小时后重置", "Resets in 2 h"))
+    #expect(Fmt.resetText(now.addingTimeInterval(2 * 3600 + 59), now: now) == L("2 小时后重置", "Resets in 2 h"))
+    #expect(Fmt.resetText(now.addingTimeInterval(2 * 3600 + 60), now: now) == L("2 小时 1 分后重置", "Resets in 2 h 1 min"))
+    #expect(Fmt.resetText(now.addingTimeInterval(59 * 60), now: now) == L("59 分钟后重置", "Resets in 59 min"))
+}

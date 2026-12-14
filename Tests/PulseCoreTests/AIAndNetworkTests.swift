@@ -225,8 +225,12 @@ func codexRateLimitsRejectMissingNullAndMalformedRecords(line: String) {
         """#
     try Data(script.utf8).write(to: stub)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+    // 替身没有 Google 的签名：临时签名，并让读取器只认这个测试标识
+    try adHocSignForTesting(stub, identifier: "agy-test-stub")
+    var reader = AIQuotaReader(home: home)
+    reader.agyRequirement = #"identifier "agy-test-stub""#
 
-    let quota = try await AIQuotaReader(home: home).gemini(now: quotaNow).get()
+    let quota = try await reader.gemini(now: quotaNow).get()
     #expect(quota.provider == .gemini)
     #expect(quota.windows.map(\.kind) == [.fiveHour, .weekly])
 }

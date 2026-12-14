@@ -91,15 +91,17 @@ enum Fmt {
         return String(format: "%.1f Mbps", mbps)
     }
 
-    /// 额度重置时间：一天内说「x 小时 y 分后」，更远说星期几和时间。
+    /// 额度重置时间：一天内说「x 小时 y 分后」，更远说星期几和时间；已经过了说「已重置」。
     static func resetText(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
         let seconds = date.timeIntervalSince(now)
+        if seconds <= 0 { return L("已重置", "Reset") }
         if seconds < 60 { return L("即将重置", "Resets soon") }
         if seconds < 24 * 3600 {
             let total = Int(seconds / 60)
             let h = total / 60, m = total % 60
             if h == 0 { return L("\(m) 分钟后重置", "Resets in \(m) min") }
+            if m == 0 { return L("\(h) 小时后重置", "Resets in \(h) h") }
             return L("\(h) 小时 \(m) 分后重置", "Resets in \(h) h \(m) min")
         }
         let f = DateFormatter()
