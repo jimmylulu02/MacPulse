@@ -17,6 +17,7 @@ let package = Package(
                 .linkedFramework("CoreServices"),
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),
+                .linkedFramework("CoreWLAN"),
             ]
         ),
         // 界面：SwiftUI 应用 + 菜单栏。

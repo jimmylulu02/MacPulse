@@ -699,3 +699,122 @@ public enum MaintenanceRunner {
         await MaintenanceCommands.run(task)
     }
 }
+
+// MARK: - AI 额度
+
+/// 显示额度的 AI 工具。
+public enum AIProvider: String, Sendable, CaseIterable, Identifiable {
+    case claude, codex, gemini
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .gemini: return "Gemini"
+        }
+    }
+}
+
+public enum QuotaWindowKind: String, Sendable {
+    case fiveHour, weekly
+}
+
+/// 一个额度窗口（5 小时或每周）。
+public struct QuotaWindow: Sendable, Equatable {
+    public var kind: QuotaWindowKind
+    /// 剩余比例 0...1。重置时间已过时按已重置处理（1）。
+    public var remainingFraction: Double
+    /// 下次完全重置的时间；未知、已过或无意义（例如 1970 年）时为 nil。
+    public var resetsAt: Date?
+
+    public init(kind: QuotaWindowKind, remainingFraction: Double, resetsAt: Date?) {
+        self.kind = kind; self.remainingFraction = remainingFraction; self.resetsAt = resetsAt
+    }
+}
+
+public struct AIQuota: Sendable, Equatable {
+    public var provider: AIProvider
+    /// 先 5 小时、后每周；拿不到的窗口不放。
+    public var windows: [QuotaWindow]
+    /// 这份数据对应的时间：Codex 是它最后一次记录额度的时间，其他是查询的时间。
+    public var asOf: Date
+    /// 套餐名，例如 "plus"；拿不到为 nil。
+    public var plan: String?
+
+    public init(provider: AIProvider, windows: [QuotaWindow], asOf: Date, plan: String?) {
+        self.provider = provider; self.windows = windows; self.asOf = asOf; self.plan = plan
+    }
+}
+
+public enum AIQuotaError: Error, Sendable, Equatable {
+    /// 这台 Mac 上没装这个工具（找不到它的目录或命令）。
+    case notInstalled
+    /// 装了，但还没有可用的额度记录（例如还没用过）。
+    case noData
+    /// 读取失败：命令出错、超时、格式变了等，附给人看的原因。
+    case failed(String)
+}
+
+// MARK: - 网速与 Wi-Fi
+
+public enum ConnectionKind: String, Sendable {
+    case wifi, wired, cellular, other
+}
+
+public struct SpeedTestResult: Sendable, Equatable {
+    public var downloadBitsPerSecond: Double
+    public var uploadBitsPerSecond: Double
+    /// 网络响应能力，单位 RPM（每分钟往返次数，越高越好）；拿不到为 nil。
+    public var responsivenessRPM: Double?
+    /// 空闲时的往返延迟（毫秒）；拿不到为 nil。
+    public var idleLatencyMilliseconds: Double?
+    public var interfaceName: String?
+    public var connection: ConnectionKind
+    public var date: Date
+
+    public init(downloadBitsPerSecond: Double, uploadBitsPerSecond: Double, responsivenessRPM: Double?,
+                idleLatencyMilliseconds: Double?, interfaceName: String?, connection: ConnectionKind, date: Date) {
+        self.downloadBitsPerSecond = downloadBitsPerSecond; self.uploadBitsPerSecond = uploadBitsPerSecond
+        self.responsivenessRPM = responsivenessRPM; self.idleLatencyMilliseconds = idleLatencyMilliseconds
+        self.interfaceName = interfaceName; self.connection = connection; self.date = date
+    }
+}
+
+public enum SpeedTestError: Error, Sendable, Equatable {
+    /// 系统里没有测速工具。
+    case unavailable
+    /// 被取消。
+    case cancelled
+    /// 测速失败（没联网、超时等），附给人看的原因。
+    case failed(String)
+}
+
+public enum WiFiSignal: String, Sendable {
+    case excellent, good, fair, poor
+}
+
+public struct WiFiStatus: Sendable, Equatable {
+    public var interfaceName: String
+    public var poweredOn: Bool
+    /// 已连上某个网络。
+    public var connected: Bool
+    /// 网络名称。macOS 要求定位权限才给，拿不到为 nil。
+    public var ssid: String?
+    public var rssi: Int?                   // dBm，例如 -55
+    public var noise: Int?                  // dBm，例如 -92
+    public var transmitRateMbps: Double?    // 当前协商速率
+    public var channel: Int?
+    public var band: String?                // "2.4 GHz" / "5 GHz" / "6 GHz"
+    public var channelWidthMHz: Int?
+    public var standard: String?            // 例如 "Wi-Fi 6 (802.11ax)"
+    public var signal: WiFiSignal?          // 按 RSSI 和信噪比算出的信号等级
+
+    public init(interfaceName: String, poweredOn: Bool, connected: Bool, ssid: String?, rssi: Int?, noise: Int?,
+                transmitRateMbps: Double?, channel: Int?, band: String?, channelWidthMHz: Int?,
+                standard: String?, signal: WiFiSignal?) {
+        self.interfaceName = interfaceName; self.poweredOn = poweredOn; self.connected = connected
+        self.ssid = ssid; self.rssi = rssi; self.noise = noise; self.transmitRateMbps = transmitRateMbps
+        self.channel = channel; self.band = band; self.channelWidthMHz = channelWidthMHz
+        self.standard = standard; self.signal = signal
+    }
+}
