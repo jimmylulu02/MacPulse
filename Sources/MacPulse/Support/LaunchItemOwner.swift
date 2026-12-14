@@ -66,8 +66,8 @@ enum LaunchItemOwnerResolver {
                         codeIdentity: (URL) -> CodeIdentity = { LaunchItemOwnerResolver.codeIdentity(at: $0) }) -> LaunchItemOwner {
         let label = cleanLabel(item.label)
 
-        // 1. 程序在某个应用包里：取最外层的那个应用
-        if let program = item.programPath, let (outer, inner) = appBundles(in: program), fileExists(outer.path) {
+        // 1. 程序在某个应用包里：取最外层的那个应用。按真实位置算：包里放一个指向 /bin/bash 的链接不算这个应用的
+        if let program = item.programPath, let (outer, inner) = appBundles(in: realPath(program)), fileExists(outer.path) {
             let name = appName(outer)
             let innerName = inner.map(appName)
             let component = innerName.flatMap { $0 == name ? nil : $0 }
@@ -141,10 +141,16 @@ enum LaunchItemOwnerResolver {
         }
     }
 
+    /// 两边都按真实位置比：包里的链接指向包外不算在包里；包内的链接（如 Versions/Current → A）照样算。
     private static func isInside(_ path: String, bundle: URL) -> Bool {
-        let program = URL(fileURLWithPath: path).standardizedFileURL.path
-        let root = bundle.standardizedFileURL.path
+        let program = realPath(path)
+        let root = realPath(bundle.path)
         return program.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    /// 顺着符号链接找到文件的真实位置；文件不存在时原样返回（整理过的）路径。
+    static func realPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     /// 读一个程序或应用包的签名。签名校验不过就什么都不信（返回 .none）；不校验资源文件，大应用也很快。
@@ -197,12 +203,25 @@ enum LaunchItemOwnerResolver {
             let longest = labels.map(\.count).max() ?? 0
             var k = common + 1
             while k < longest, Set(labels.map { Array($0.suffix(k)) }).count < labels.count { k += 1 }
-            for (item, comps) in zip(group, labels) {
+            var tails: [String] = labels.map { comps in
+                let tail = humanize(comps.suffix(k).dropLast(common).joined(separator: "."))
+                return tail.isEmpty ? humanize(comps.joined(separator: ".")) : tail
+            }
+            // 整理后仍读起来一样（Label 完全一样，或 FooBar 和 Foo_Bar 都读作 Foo Bar）：这几行改用文件名。
+            // 同一分组的文件在同一个文件夹里，文件名不会重复；换上的文件名又和别的行撞上，就把那行也换掉。
+            var byFileName = Array(repeating: false, count: group.count)
+            while true {
+                var counts: [String: Int] = [:]
+                for tail in tails { counts[tail, default: 0] += 1 }
+                let clashing = tails.indices.filter { !byFileName[$0] && counts[tails[$0], default: 0] > 1 }
+                if clashing.isEmpty { break }
+                for i in clashing {
+                    tails[i] = group[i].plistURL.deletingPathExtension().lastPathComponent
+                    byFileName[i] = true
+                }
+            }
+            for (item, tail) in zip(group, tails) {
                 guard let owner = owners[item.id] else { continue }
-                var tail = humanize(comps.suffix(k).dropLast(common).joined(separator: "."))
-                if tail.isEmpty { tail = humanize(comps.joined(separator: ".")) }
-                // Label 完全一样（两个文件写了同一个 Label）：用文件名区分
-                if labels.filter({ $0 == comps }).count > 1 { tail = item.plistURL.deletingPathExtension().lastPathComponent }
                 let component = owner.component.map { L("\($0)（\(tail)）", "\($0) (\(tail))") } ?? tail
                 result[item.id] = LaunchItemOwner(name: owner.name, component: component, appURL: owner.appURL,
                                                   kind: owner.kind, verified: owner.verified)
