@@ -159,11 +159,22 @@ final class SpeedTestModel {
     var onlyWiFi = false
     private var task: Task<Void, Never>?
 
+    /// 真正测速、读 Wi-Fi 的函数。测试里换成假的，不会真的去测。
+    typealias Runner = @Sendable (_ maxSeconds: Int, _ interface: String?) async -> Result<SpeedTestResult, SpeedTestError>
+    private let runner: Runner
+    private let wifiReader: @Sendable () -> WiFiStatus?
+    private let defaults: UserDefaults
+
     /// Wi-Fi 连着，可以选「只测 Wi-Fi」。
     var canChooseWiFi: Bool { wifi?.connected == true }
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+    init(defaults: UserDefaults = .standard,
+         runner: @escaping Runner = { await SpeedTest.run(maxSeconds: $0, interface: $1) },
+         wifiReader: @escaping @Sendable () -> WiFiStatus? = { WiFiInfo.current() }) {
+        self.defaults = defaults
+        self.runner = runner
+        self.wifiReader = wifiReader
+        if let data = defaults.data(forKey: Self.historyKey),
            let saved = try? JSONDecoder().decode([Record].self, from: data) {
             history = saved
         }
@@ -183,8 +194,9 @@ final class SpeedTestModel {
         startedAt = Date()
         errorMessage = nil
         let interface = onlyWiFi && canChooseWiFi ? wifi?.interfaceName : nil
+        let runner = self.runner
         task = Task { [weak self] in
-            var result = await SpeedTest.run(maxSeconds: SpeedTestModel.seconds, interface: interface)
+            var result = await runner(SpeedTestModel.seconds, interface)
             // 指定了 Wi-Fi 接口时，结果一定是 Wi-Fi
             if interface != nil, case .success(var r) = result { r.connection = .wifi; result = .success(r) }
             self?.finish(result)
@@ -206,7 +218,7 @@ final class SpeedTestModel {
                                   rpm: r.responsivenessRPM, latency: r.idleLatencyMilliseconds,
                                   connection: r.connection.rawValue, interface: r.interfaceName), at: 0)
             history = Array(history.prefix(20))
-            if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(data, forKey: Self.historyKey) }
+            if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: Self.historyKey) }
         case .failure(.cancelled):
             break
         case .failure(.unavailable):
@@ -218,14 +230,16 @@ final class SpeedTestModel {
     }
 
     func refreshWiFi() async {
-        wifi = await Task.detached(priority: .utility) { WiFiInfo.current() }.value
+        let reader = wifiReader
+        wifi = await Task.detached(priority: .utility) { reader() }.value
         wifiLoaded = true
     }
 
+    /// 清除记录时连同显示中的结果一起清掉；正在测的那次如果被取消，也不会把旧结果带回来。
     func clearHistory() {
         history = []
-        if !running { latest = nil }
-        UserDefaults.standard.removeObject(forKey: Self.historyKey)
+        latest = nil
+        defaults.removeObject(forKey: Self.historyKey)
     }
 
     /// 响应能力（RPM）分档：越高越好。

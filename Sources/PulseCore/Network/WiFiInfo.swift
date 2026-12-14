@@ -2,9 +2,9 @@ import CoreWLAN
 
 /// 当前 Wi-Fi 接口的状态（CoreWLAN）。不申请定位权限，所以通常拿不到网络名称。
 public enum WiFiInfo {
-    /// 没有 Wi-Fi 接口时返回 nil。
+    /// 没有 Wi-Fi 接口（或读不到接口名）时返回 nil。
     public static func current() -> WiFiStatus? {
-        guard let interface = CWWiFiClient.shared().interface() else { return nil }
+        guard let interface = CWWiFiClient.shared().interface(), let name = interface.interfaceName else { return nil }
 
         let poweredOn = interface.powerOn()
         let mode = interface.activePHYMode()
@@ -17,13 +17,13 @@ public enum WiFiInfo {
         let channel = connected ? interface.wlanChannel() : nil
 
         return WiFiStatus(
-            interfaceName: interface.interfaceName ?? "en0",
+            interfaceName: name,
             poweredOn: poweredOn,
             connected: connected,
             ssid: interface.ssid(),
             rssi: measuredRSSI,
             noise: noise,
-            transmitRateMbps: connected ? transmitRate : nil,
+            transmitRateMbps: connected ? positive(transmitRate) : nil,
             channel: channel?.channelNumber,
             band: channel.flatMap { bandName($0.channelBand) },
             channelWidthMHz: channel.flatMap { widthMHz($0.channelWidth) },
@@ -33,6 +33,9 @@ public enum WiFiInfo {
     }
 
     private static func nonZero(_ value: Int) -> Int? { value == 0 ? nil : value }
+
+    /// 连接速率读不到时 CoreWLAN 给 0，不当成「0 Mbps」显示。
+    static func positive(_ rate: Double) -> Double? { rate > 0 ? rate : nil }
 
     /// 按 RSSI 和信噪比给信号分级。
     public static func signal(rssi: Int, noise: Int?) -> WiFiSignal {

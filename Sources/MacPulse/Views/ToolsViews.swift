@@ -136,6 +136,8 @@ struct SpeedTestCompact: View {
             .controlSize(.large)
             .buttonBorderShape(MenuBarPanel.buttonShape)
         }
+        // 读一下 Wi-Fi 状态，连着 Wi-Fi 时才能在这里选「只测 Wi-Fi」
+        .task { await speed.refreshWiFi() }
     }
 }
 
@@ -163,7 +165,7 @@ struct SpeedTestProgress: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            let elapsed = startedAt.map { context.date.timeIntervalSince($0) } ?? 0
+            let elapsed = Self.elapsed(since: startedAt, at: context.date)
             let total = Double(SpeedTestModel.seconds + 3)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("正在测速…", "Testing…")).font(.headline)
@@ -172,6 +174,11 @@ struct SpeedTestProgress: View {
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
+    }
+
+    /// 已经测了多少秒；系统时间往回调过时不会是负数。
+    static func elapsed(since start: Date?, at now: Date) -> TimeInterval {
+        max(0, start.map { now.timeIntervalSince($0) } ?? 0)
     }
 }
 
@@ -185,19 +192,22 @@ struct SpeedTestNumbers: View {
                 bigNumber(L("下载", "Download"), Fmt.bitrate(result.downloadBitsPerSecond), symbol: "arrow.down.circle.fill")
                 bigNumber(L("上传", "Upload"), Fmt.bitrate(result.uploadBitsPerSecond), symbol: "arrow.up.circle.fill")
             }
-            HStack(spacing: 6) {
-                if let ms = result.idleLatencyMilliseconds {
-                    Text(L("延迟 \(Int(ms.rounded())) 毫秒", "Latency \(Int(ms.rounded())) ms"))
+            if result.idleLatencyMilliseconds != nil || result.responsivenessRPM != nil {
+                HStack(spacing: 6) {
+                    if let ms = result.idleLatencyMilliseconds {
+                        Text(L("延迟 \(Int(ms.rounded())) 毫秒", "Latency \(Int(ms.rounded())) ms"))
+                    }
+                    if let rpm = result.responsivenessRPM {
+                        let (text, tone) = SpeedTestModel.responsivenessText(rpm)
+                        // 只有前面有延迟时才加分隔点
+                        if result.idleLatencyMilliseconds != nil { Text("·") }
+                        Text(L("响应能力", "Responsiveness"))
+                        Text(text).foregroundStyle(tone.color).fontWeight(.medium)
+                        Text("(\(Int(rpm.rounded())) RPM)").foregroundStyle(.secondary)
+                    }
                 }
-                if let rpm = result.responsivenessRPM {
-                    let (text, tone) = SpeedTestModel.responsivenessText(rpm)
-                    Text("·")
-                    Text(L("响应能力", "Responsiveness"))
-                    Text(text).foregroundStyle(tone.color).fontWeight(.medium)
-                    Text("(\(Int(rpm.rounded())) RPM)").foregroundStyle(.secondary)
-                }
+                .font(compact ? .callout : .body)
             }
-            .font(compact ? .callout : .body)
             Text(L("\(SpeedTestModel.connectionText(result.connection))\(result.interfaceName.map { "（\($0)）" } ?? "") · \(Fmt.time(result.date)) 测得",
                    "\(SpeedTestModel.connectionText(result.connection))\(result.interfaceName.map { " (\($0))" } ?? "") · measured at \(Fmt.time(result.date))"))
                 .font(.caption).foregroundStyle(.secondary)
