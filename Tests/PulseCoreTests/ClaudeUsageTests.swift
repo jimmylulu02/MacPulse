@@ -50,3 +50,11 @@ func liveQuotaReaders() async throws {
     }
     if let w = WiFiInfo.current() { print("LIVE wifi: on=\(w.poweredOn) connected=\(w.connected) rssi=\(w.rssi.map(String.init) ?? "-") std=\(w.standard ?? "-")") }
 }
+
+@Test func speedTestInterfaceNamesAreValidated() {
+    #expect(SpeedTest.isValidInterfaceName("en0"))
+    #expect(SpeedTest.isValidInterfaceName("en7"))
+    #expect(!SpeedTest.isValidInterfaceName(""))
+    #expect(!SpeedTest.isValidInterfaceName("-v"))
+    #expect(!SpeedTest.isValidInterfaceName("en0 -C"))
+}

@@ -4,15 +4,17 @@ import Foundation
 
 /// 用系统自带的 /usr/bin/networkQuality 测网速（苹果的测速服务器）。
 public enum SpeedTest {
-    /// 跑一次测速。任务被取消时结束测速进程并返回 .cancelled。
-    public static func run(maxSeconds: Int = 15) async -> Result<SpeedTestResult, SpeedTestError> {
+    /// 跑一次测速。interface 为 nil 时走系统当前的网络；给了接口名（例如 Wi-Fi 的 en0）就只走那个接口，
+    /// 插着网线时也能单独测 Wi-Fi。任务被取消时结束测速进程并返回 .cancelled。
+    public static func run(maxSeconds: Int = 15, interface: String? = nil) async -> Result<SpeedTestResult, SpeedTestError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
+        if let interface, !isValidInterfaceName(interface) { return .failure(.unavailable) }
         let seconds = min(60, max(5, maxSeconds))
         let cancellation = Cancellation()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(returning: runInBackground(seconds: seconds, cancellation: cancellation))
+                    continuation.resume(returning: runInBackground(seconds: seconds, interface: interface, cancellation: cancellation))
                 }
             }
         } onCancel: {
@@ -51,7 +53,12 @@ public enum SpeedTest {
         return number.doubleValue
     }
 
-    private static func runInBackground(seconds: Int, cancellation: Cancellation) -> Result<SpeedTestResult, SpeedTestError> {
+    /// 接口名只允许字母和数字（en0、en7 这类），不接受别的参数形式。
+    static func isValidInterfaceName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 16 && name.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII }
+    }
+
+    private static func runInBackground(seconds: Int, interface: String?, cancellation: Cancellation) -> Result<SpeedTestResult, SpeedTestError> {
         guard !cancellation.isCancelled else { return .failure(.cancelled) }
         let executable = "/usr/bin/networkQuality"
         guard FileManager.default.isExecutableFile(atPath: executable) else { return .failure(.unavailable) }
@@ -59,7 +66,7 @@ public enum SpeedTest {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-c", "-M", String(seconds)]
+        process.arguments = ["-c", "-M", String(seconds)] + (interface.map { ["-I", $0] } ?? [])
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

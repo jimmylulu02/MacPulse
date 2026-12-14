@@ -37,6 +37,12 @@ final class AIQuotaModel {
         }
     }
 
+    /// 测试和截图用：直接放入结果，不去查询。
+    func setResults(_ values: [AIProvider: Result<AIQuota, AIQuotaError>], at date: Date) {
+        results = values
+        lastRefresh = date
+    }
+
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {
         switch (error, provider) {
         case (.notInstalled, .claude):
@@ -82,7 +88,12 @@ final class SpeedTestModel {
     private(set) var history: [Record] = []
     private(set) var wifi: WiFiStatus?
     private(set) var wifiLoaded = false
+    /// true：只走 Wi-Fi 测（插着网线时系统默认会走有线）。
+    var onlyWiFi = false
     private var task: Task<Void, Never>?
+
+    /// Wi-Fi 连着，可以选「只测 Wi-Fi」。
+    var canChooseWiFi: Bool { wifi?.connected == true }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.historyKey),
@@ -96,8 +107,11 @@ final class SpeedTestModel {
         running = true
         startedAt = Date()
         errorMessage = nil
+        let interface = onlyWiFi && canChooseWiFi ? wifi?.interfaceName : nil
         task = Task { [weak self] in
-            let result = await SpeedTest.run(maxSeconds: SpeedTestModel.seconds)
+            var result = await SpeedTest.run(maxSeconds: SpeedTestModel.seconds, interface: interface)
+            // 指定了 Wi-Fi 接口时，结果一定是 Wi-Fi
+            if interface != nil, case .success(var r) = result { r.connection = .wifi; result = .success(r) }
             self?.finish(result)
         }
     }

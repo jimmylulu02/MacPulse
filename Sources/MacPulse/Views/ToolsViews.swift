@@ -107,6 +107,7 @@ struct SpeedTestCompact: View {
             if let err = speed.errorMessage {
                 Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange).font(.callout)
             }
+            SpeedTestRoutePicker()
             HStack(spacing: 8) {
                 Button {
                     speed.running ? speed.cancel() : speed.start()
@@ -123,6 +124,24 @@ struct SpeedTestCompact: View {
                 .buttonStyle(.glass)
             }
             .controlSize(.large)
+        }
+    }
+}
+
+/// 选测速走哪条网络：自动（系统当前用的）或只走 Wi-Fi。Wi-Fi 没连上时不显示。
+struct SpeedTestRoutePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let speed = model.speed
+        if speed.canChooseWiFi {
+            Picker(L("测速网络", "Network"), selection: Bindable(speed).onlyWiFi) {
+                Text(L("自动", "Automatic")).tag(false)
+                Text("Wi-Fi").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(speed.running)
+            .fixedSize()
         }
     }
 }
@@ -206,14 +225,17 @@ struct SpeedTestView: View {
                         if let err = speed.errorMessage {
                             Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange)
                         }
-                        Button {
-                            speed.running ? speed.cancel() : speed.start()
-                        } label: {
-                            Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("再测一次", "Test Again"))
-                                .frame(minWidth: 120)
+                        HStack(spacing: 16) {
+                            Button {
+                                speed.running ? speed.cancel() : speed.start()
+                            } label: {
+                                Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("再测一次", "Test Again"))
+                                    .frame(minWidth: 120)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .controlSize(.large)
+                            SpeedTestRoutePicker()
                         }
-                        .buttonStyle(.glassProminent)
-                        .controlSize(.large)
                     }
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -276,8 +298,8 @@ struct SpeedTestView: View {
                 }
             }
             if let r = speed.latest, r.connection != .wifi, speed.wifi?.connected == true {
-                Text(L("上面的测速走的是\(SpeedTestModel.connectionText(r.connection))，不是 Wi-Fi：系统会优先用有线网络。",
-                       "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi — macOS prefers the wired connection."))
+                Text(L("上面的测速走的是\(SpeedTestModel.connectionText(r.connection))，不是 Wi-Fi：系统会优先用有线网络。想单独测 Wi-Fi，把「测速网络」选成 Wi-Fi。",
+                       "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi — macOS prefers the wired connection. To test Wi-Fi alone, set Network to Wi-Fi."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
