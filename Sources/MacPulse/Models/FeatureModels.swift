@@ -584,12 +584,15 @@ final class LaunchItemsModel {
     @ObservationIgnored private var icons: [String: NSImage] = [:]
     /// owners 是按哪种界面语言算的（「Google 软件更新」「Homebrew 服务」这类字是按当时的语言生成的）。
     @ObservationIgnored private var ownersChinese: Bool?
+    /// 算 owners 的期间切换过语言（哪怕又切回来了）：名字可能中英混杂，下次读名字时重算一遍。
+    @ObservationIgnored private var ownersMixed = false
     @ObservationIgnored private var relabeling = false
     /// 每次重新读取加一；切换语言后的重算发现期间重新读取过，就以那次为准。
     @ObservationIgnored private var generation = 0
-    /// 测试可替换：算一个启动项属于谁；当前界面是不是中文。
+    /// 测试可替换：算一个启动项属于谁；当前界面是不是中文；语言换过几次。
     @ObservationIgnored var resolveOwner: @Sendable (LaunchItem) -> LaunchItemOwner = { LaunchItemOwnerResolver.resolve($0) }
     @ObservationIgnored var currentLanguageIsChinese: () -> Bool = { PulseLanguage.isChinese }
+    @ObservationIgnored var languageStamp: () -> Int = { PulseLanguage.changeCount }
 
     func scan() async {
         guard !loading else { return }
@@ -604,6 +607,8 @@ final class LaunchItemsModel {
     func show(_ found: [LaunchItem]) async {
         generation += 1
         let mine = generation
+        // 先记下语言换过几次，再读当前语言
+        let stamp = languageStamp()
         let chinese = currentLanguageIsChinese()
         let resolve = resolveOwner
         let resolved = await Task.detached(priority: .userInitiated) {
@@ -614,6 +619,7 @@ final class LaunchItemsModel {
         generation += 1
         owners = resolved
         ownersChinese = chinese
+        ownersMixed = languageStamp() != stamp
         items = Self.sorted(found, owners: resolved)
     }
 
@@ -630,7 +636,7 @@ final class LaunchItemsModel {
     }
 
     func owner(of item: LaunchItem) -> LaunchItemOwner {
-        if let built = ownersChinese, built != currentLanguageIsChinese(), !relabeling {
+        if let built = ownersChinese, built != currentLanguageIsChinese() || ownersMixed, !relabeling {
             // 在画界面时被调用：不在这里改状态，放到下一轮去重算
             relabeling = true
             Task { [weak self] in
@@ -641,11 +647,12 @@ final class LaunchItemsModel {
                                                   component: nil, appURL: nil, kind: .unknown)
     }
 
-    /// 切换了界面语言：按新语言把名字重算一遍（在后台算，算完列表自动刷新）。
+    /// 切换了界面语言（或上次算的期间切换过）：按现在的语言把名字重算一遍（在后台算，算完列表自动刷新）。
     func relabelIfLanguageChanged() async {
         defer { relabeling = false }
-        guard let built = ownersChinese, built != currentLanguageIsChinese() else { return }
+        guard let built = ownersChinese, built != currentLanguageIsChinese() || ownersMixed else { return }
         let list = items, mine = generation
+        let stamp = languageStamp()
         let chinese = currentLanguageIsChinese()
         let resolve = resolveOwner
         let resolved = await Task.detached(priority: .userInitiated) {
@@ -654,6 +661,8 @@ final class LaunchItemsModel {
         guard mine == generation else { return }   // 期间重新读取过
         owners = resolved
         ownersChinese = chinese
+        // 这次算的期间又切换过：先用着，下次读名字时再重算一遍
+        ownersMixed = languageStamp() != stamp
         items = Self.sorted(items, owners: resolved)   // 期间移除的不会回来
     }
 
