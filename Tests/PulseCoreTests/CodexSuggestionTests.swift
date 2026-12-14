@@ -99,10 +99,12 @@ private func removeFolder(_ dir: URL) {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    func run(_ file: String) throws -> Int32 {
+    func run(_ file: String, locale: String) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [script, file]
+        // 中文、UTF-8 环境下 Bash 3.2 会把紧贴变量名的全角字符当成变量名的一部分：几种环境都要跑
+        process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": locale]
         process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
@@ -119,7 +121,9 @@ private func removeFolder(_ dir: URL) {
     let good = dir.appendingPathComponent("without-drill")
     try Data(filler.utf8).write(to: good)
 
-    #expect(try run(bad.path) == 1)
-    #expect(try run(good.path) == 0)
-    #expect(try run(dir.appendingPathComponent("missing").path) == 2)
+    for locale in ["C", "en_US.UTF-8", "zh_CN.UTF-8"] {
+        #expect(try run(bad.path, locale: locale) == 1, "\(locale)")
+        #expect(try run(good.path, locale: locale) == 0, "\(locale)")
+        #expect(try run(dir.appendingPathComponent("missing").path, locale: locale) == 2, "\(locale)")
+    }
 }

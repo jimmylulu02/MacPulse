@@ -27,30 +27,43 @@ import Testing
     #expect(model.latest?.idleLatencyMilliseconds == nil && model.latest?.responsivenessRPM == nil)
 }
 
-/// 同一个数：新测出的结果收不收、读回的历史记录留不留，必须一致（直接比 parse 和真正的历史读取）。
+/// 同一个数：新测出的结果收不收、读回的历史记录留不留，必须一致。
+/// 每一项（下载、上传、延迟、响应能力）都走真正的历史读取（SpeedTestModel 初始化），和 SpeedTest.parse 比。
 @MainActor
 @Test func liveParsingAndHistoryLoadingAgreeOnEveryBoundary() throws {
     let values: [Double] = [0, 1, 999_999_999_999_999, 1e15, 2e15, -0.5, -1, 1e300]
-    for value in values {
+    let when = Date(timeIntervalSince1970: 0)
+
+    func load(_ record: SpeedTestModel.Record) throws -> SpeedTestModel.Record? {
         let suite = "mp-agree-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let record = SpeedTestModel.Record(date: Date(timeIntervalSince1970: 0), download: value, upload: 1,
-                                           rpm: value, latency: value, connection: "wired", interface: nil)
         defaults.set(try JSONEncoder().encode([record]), forKey: "speedTestHistory")
-        let loaded = SpeedTestModel(defaults: defaults, runner: { _, _ in .failure(.cancelled) }, wifiReader: { nil })
+        let model = SpeedTestModel(defaults: defaults, runner: { _, _ in .failure(.cancelled) }, wifiReader: { nil })
+        #expect(model.history.count <= 1)
+        return model.history.first
+    }
 
-        let rate = #"{"dl_throughput":\#(value),"ul_throughput":1}"#
-        let parsedRate = SpeedTest.parse(json: Data(rate.utf8), date: Date(timeIntervalSince1970: 0))
-        #expect((parsedRate != nil) == (loaded.history.count == 1), "download \(value)")
+    for value in values {
+        // 下载
+        let download = SpeedTest.parse(json: Data(#"{"dl_throughput":\#(value),"ul_throughput":1}"#.utf8), date: when)
+        let loadedDownload = try load(.init(date: when, download: value, upload: 1, rpm: nil, latency: nil,
+                                            connection: "wired", interface: nil))
+        #expect((download != nil) == (loadedDownload != nil), "download \(value)")
 
-        let extras = #"{"dl_throughput":1,"ul_throughput":1,"base_rtt":\#(value),"responsiveness":\#(value)}"#
-        let parsedExtras = SpeedTest.parse(json: Data(extras.utf8), date: Date(timeIntervalSince1970: 0))
-        // 速率合规的那条历史，延迟、响应能力留不留要和 parse 一致
-        let historyExtras = SpeedTestModel.cleaned(SpeedTestModel.Record(date: Date(timeIntervalSince1970: 0), download: 1,
-                                                                         upload: 1, rpm: value, latency: value,
-                                                                         connection: "wired", interface: nil))
-        #expect((parsedExtras?.idleLatencyMilliseconds != nil) == (historyExtras?.latency != nil), "latency \(value)")
-        #expect((parsedExtras?.responsivenessRPM != nil) == (historyExtras?.rpm != nil), "rpm \(value)")
+        // 上传
+        let upload = SpeedTest.parse(json: Data(#"{"dl_throughput":1,"ul_throughput":\#(value)}"#.utf8), date: when)
+        let loadedUpload = try load(.init(date: when, download: 1, upload: value, rpm: nil, latency: nil,
+                                          connection: "wired", interface: nil))
+        #expect((upload != nil) == (loadedUpload != nil), "upload \(value)")
+
+        // 延迟、响应能力（速率合规，整条会留下，只看这两项留不留）
+        let extras = SpeedTest.parse(json: Data(#"{"dl_throughput":1,"ul_throughput":1,"base_rtt":\#(value),"responsiveness":\#(value)}"#.utf8),
+                                     date: when)
+        let loadedExtras = try load(.init(date: when, download: 1, upload: 1, rpm: value, latency: value,
+                                          connection: "wired", interface: nil))
+        #expect(extras != nil && loadedExtras != nil)
+        #expect((extras?.idleLatencyMilliseconds != nil) == (loadedExtras?.latency != nil), "latency \(value)")
+        #expect((extras?.responsivenessRPM != nil) == (loadedExtras?.rpm != nil), "rpm \(value)")
     }
 }
