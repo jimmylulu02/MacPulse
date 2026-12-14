@@ -21,14 +21,19 @@ private func chmodACL(_ rule: String, _ path: String) throws {
     try #require(process.terminationStatus == 0)
 }
 
-/// 先去掉测试加的 ACL（拒绝删除的条目会挡住删目录），再删。
+/// 先去掉测试加的 ACL（拒绝删除的条目会挡住删目录），再删。哪一步失败都记成测试问题，不悄悄吞掉。
 private func removeFolder(_ dir: URL) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/chmod")
     process.arguments = ["-N", dir.path]
-    try? process.run()
-    process.waitUntilExit()
-    try? FileManager.default.removeItem(at: dir)
+    do {
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "chmod -N 没能去掉 \(dir.path) 的 ACL")
+    } catch {
+        Issue.record(error, "没能运行 chmod -N")
+    }
+    do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error, "没能删掉 \(dir.path)") }
 }
 
 @Test func anACLOnlyChangeIsNoticed() throws {
@@ -52,8 +57,12 @@ private func removeFolder(_ dir: URL) {
 
 @Test func theTestFolderIsReallyRemoved() throws {
     let dir = try tempFolder()
+    var cleaned = false
+    // 加 ACL 失败提前退出时也要删掉目录
+    defer { if !cleaned { removeFolder(dir) } }
     try chmodACL("everyone deny delete", dir.path)
     removeFolder(dir)
+    cleaned = true
     #expect(!FileManager.default.fileExists(atPath: dir.path))
 }
 
@@ -79,4 +88,38 @@ private func removeFolder(_ dir: URL) {
         let parsed = SpeedTest.parse(json: Data(json.utf8), date: Date(timeIntervalSince1970: 0))
         #expect((parsed != nil) == SpeedTest.isValidReading(value), "\(value)")
     }
+}
+
+/// 打包前的检查脚本：找到标记要拒绝，没找到放行，读不了文件也拒绝。
+/// 标记后面跟着大量可打印内容：如果脚本改回 strings | grep -q 的写法（会因 SIGPIPE 把「找到」当成「没找到」），这里会失败。
+@Test func theReleaseCheckRefusesABinaryWithTheDrill() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let script = root.appendingPathComponent("scripts/check_no_drill.sh").path
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-drillcheck-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    func run(_ file: String) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script, file]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    let filler = String(repeating: "printable filler line for strings output\n", count: 60_000)
+    var withDrill = Data([0, 1, 2])
+    withDrill.append(Data("MACPULSE_QUIT_DRILL".utf8))
+    withDrill.append(contentsOf: [0])
+    withDrill.append(Data(filler.utf8))
+    let bad = dir.appendingPathComponent("with-drill")
+    try withDrill.write(to: bad)
+    let good = dir.appendingPathComponent("without-drill")
+    try Data(filler.utf8).write(to: good)
+
+    #expect(try run(bad.path) == 1)
+    #expect(try run(good.path) == 0)
+    #expect(try run(dir.appendingPathComponent("missing").path) == 2)
 }

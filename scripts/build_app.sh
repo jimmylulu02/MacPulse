@@ -20,11 +20,8 @@ fi
 
 swift build -c release --product MacPulse
 BIN="$(swift build -c release --show-bin-path)/MacPulse"
-# 「测速时退出」自检只能出现在调试版里
-if strings - "$BIN" | grep -q MACPULSE_QUIT_DRILL; then
-  echo "拒绝继续：正式版里含有调试用的退出自检（QuitDrill）。" >&2
-  exit 1
-fi
+# 「测速时退出」自检只能出现在调试版里（含有或没能检查都会停下）
+bash scripts/check_no_drill.sh "$BIN"
 
 if [ ! -f Resources/AppIcon.icns ]; then
   swift scripts/make_icon.swift "$PWD" >/dev/null
