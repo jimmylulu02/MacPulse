@@ -87,7 +87,13 @@ final class UIState {
     var maintenanceExpandedOutput: Set<MaintenanceTask> = []
     var launchAtLogin = false
     var loginError: String?
-    var forceQuitPending: ProcessSample?
+    /// 等用户确认的结束进程操作（强制退出，或给没有图形界面的进程发结束信号）。
+    var processActionPending: PendingProcessAction?
+}
+
+struct PendingProcessAction {
+    let process: ProcessSample
+    let force: Bool
 }
 
 @MainActor
@@ -165,9 +171,14 @@ final class AppModel {
             let wantPanelCPU = panelVisible && sort != .cpu
             let result = await Task.detached(priority: .utility) { () -> (SystemSnapshot, [ProcessSample]?, [ProcessSample]?) in
                 let snap = monitor.sample()
-                let procs = wantProcesses ? monitor.topProcesses(limit: 60, sortBy: sort) : nil
-                let panel = wantPanelCPU ? monitor.topProcesses(limit: 3, sortBy: .cpu) : nil
-                return (snap, procs, panel)
+                guard wantProcesses else { return (snap, nil, nil) }
+                // CPU 占用是和上一次读数比出来的，一个周期只读一次；两种排序都从这一份里取
+                if wantPanelCPU {
+                    let all = monitor.topProcesses(limit: 100_000, sortBy: sort)
+                    let panel = Array(all.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(3))
+                    return (snap, Array(all.prefix(60)), panel)
+                }
+                return (snap, monitor.topProcesses(limit: 60, sortBy: sort), nil)
             }.value
             snapshot = result.0
             if let procs = result.1 { processes = procs }
@@ -186,22 +197,33 @@ final class AppModel {
 
     /// 进程还是列表里那一个吗（防止 pid 被新进程复用）。
     private func stillSameProcess(_ p: ProcessSample) -> Bool {
-        // 结束了会注销整个会话的进程（loginwindow 等）一律不动
-        guard !ProcessControl.isCritical(executablePath: p.executablePath) else { return false }
-        guard let expected = p.executablePath else { return true }
+        // 自己、路径读不到的、结束了会注销整个会话的进程（loginwindow 等）一律不动
+        guard p.pid != getpid(), let expected = p.executablePath,
+              !ProcessControl.isCritical(executablePath: expected) else { return false }
         var buf = [CChar](repeating: 0, count: 4096)
         let n = proc_pidpath(p.pid, &buf, UInt32(buf.count))
         guard n > 0 else { return false }
         return String(cString: buf) == expected
     }
 
-    /// 请进程退出。图形界面的应用走正常退出（会提示保存未存的内容）；后台进程发 SIGTERM。
+    /// 这个进程能不能「正常退出」（图形界面的应用，会提示保存未存的内容）。
+    func canQuitGracefully(_ p: ProcessSample) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: p.pid) else { return false }
+        return app.activationPolicy != .prohibited
+    }
+
+    /// 请图形界面的应用正常退出。没有图形界面的进程不走这里，界面会先确认再发结束信号。
     @discardableResult
     func quitProcess(_ p: ProcessSample) -> Bool {
+        guard stillSameProcess(p), let app = NSRunningApplication(processIdentifier: p.pid),
+              app.activationPolicy != .prohibited else { return false }
+        return app.terminate()
+    }
+
+    /// 给进程发结束信号（SIGTERM）。调用前界面要先确认：进程可能来不及保存。
+    @discardableResult
+    func terminateProcess(_ p: ProcessSample) -> Bool {
         guard stillSameProcess(p) else { return false }
-        if let app = NSRunningApplication(processIdentifier: p.pid), app.activationPolicy != .prohibited {
-            return app.terminate()
-        }
         return ProcessControl.terminate(pid: p.pid, force: false)
     }
 

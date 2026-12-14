@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd -P)"
 
 # 只在仓库自己的 build/ 里删和建：build 或里面的产物如果是符号链接（可能指到别处），直接拒绝。
-for path in build build/MacPulse.app build/AppIcon.iconset Resources; do
+for path in build build/MacPulse.app build/AppIcon.iconset Resources Resources/AppIcon.icns; do
   if [ -L "$path" ]; then
     echo "拒绝继续：$path 是符号链接，可能指向仓库外。请先移走它。" >&2
     exit 1
@@ -27,6 +27,11 @@ if [ ! -f Resources/AppIcon.icns ]; then
 fi
 
 APP=build/MacPulse.app
+# 编译要一分钟左右，删除前再核对一次 build 仍是仓库里的真实目录
+if [ -L build ] || [ -L "$APP" ] || [ "$(cd build && pwd -P)" != "$ROOT/build" ]; then
+  echo "拒绝继续：build 目录在编译期间被改动了。" >&2
+  exit 1
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
 cp "$BIN" "$APP/Contents/MacOS/MacPulse"

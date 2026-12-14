@@ -130,7 +130,7 @@ struct LargeFilesView: View {
             }
         }
         .contextMenu(forSelectionType: String.self) { ids in
-            let targets = large.files.filter { ids.contains($0.id) }
+            let targets = large.visibleFiles.filter { ids.contains($0.id) }
             Button(L("在访达中显示", "Show in Finder")) { Finder.reveal(targets.map(\.url)) }
             Button(prefs.removalChoice == .trash ? L("移到废纸篓", "Move to Trash") : L("删除…", "Delete…")) {
                 if prefs.removalChoice == .delete { large.pendingDelete = targets; ui.largeConfirmDelete = true }

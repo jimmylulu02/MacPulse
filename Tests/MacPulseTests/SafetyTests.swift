@@ -71,3 +71,35 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     let copy = app("com.apple.finder", path: "/Users/u/Applications/Finder.app")
     #expect(model.runningInstances(of: copy).isEmpty)
 }
+
+// 第二轮审查退回的问题
+
+@Test func inPlaceOverwriteIsDetected() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-overwrite-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("export.mov")
+    try Data(repeating: 1, count: 1000).write(to: file)
+    let expected = FileIdentity.snapshot([file])
+    // 原地改写（O_TRUNC，inode 不变）：大小或修改时间变了也要拒绝
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: 0)
+    try handle.write(contentsOf: Data(repeating: 2, count: 10))
+    try handle.close()
+    #expect(FileIdentity.of(file)?.inode == expected[file.path]?.inode)
+    #expect(FileIdentity.partition([file], expected: expected).keep.isEmpty)
+}
+
+@MainActor
+@Test func suffixesAreOnlyStrippedInTheirOwnDirectory() {
+    let stable = app("com.vendor.editor")
+    let lib = "/Users/u/Library"
+    // 另一个已安装应用的 id 恰好以 .savedState 结尾：按原名也要认出来
+    #expect(UninstallerModel.belongsToAnotherApp(leftover("\(lib)/Application Support/com.vendor.editor.savedState"),
+                                                  target: stable, otherIdentifiers: ["com.vendor.editor.savedState"]))
+    // Application Support 里的目录不去扩展名，不算精确匹配
+    #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Application Support/com.vendor.editor.savedState"), to: stable))
+    #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Caches/com.vendor.editor.plist"), to: stable))
+    // 与 bundle id 同名的共享容器也不默认勾
+    #expect(!UninstallerModel.isExclusive(leftover("\(lib)/Group Containers/com.vendor.editor"), to: stable))
+}

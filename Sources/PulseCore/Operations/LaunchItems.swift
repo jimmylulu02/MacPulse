@@ -5,11 +5,16 @@ import Security
 enum LaunchItems {
     private enum RemovalError: LocalizedError {
         case notUserAgent
+        case unusualFile
+        case changed
         case failed(String)
 
         var errorDescription: String? {
             switch self {
             case .notUserAgent: return tr("只能移除当前用户的启动项", "Only this user’s launch agents can be removed")
+            case .unusualFile: return tr("这个启动项的文件不是普通的配置文件（例如是符号链接），为安全起见请在访达里手动处理",
+                                         "This item’s file isn’t a regular property list (for example, it’s a symbolic link). Handle it in Finder.")
+            case .changed: return tr("启动项文件在操作过程中被改动了，已停止。请重新读取", "The item’s file changed during removal, so MacPulse stopped. Reload and try again.")
             case .failed(let reason): return tr("移除启动项失败：", "Couldn’t remove launch agent: ") + reason
             }
         }
@@ -45,35 +50,48 @@ enum LaunchItems {
 
     static func removeUserAgent(_ item: LaunchItem) async throws {
         guard item.scope == .userAgent else { throw RemovalError.notUserAgent }
-        // 配置文件必须真的在当前用户的 ~/Library/LaunchAgents 里（解析符号链接后）。
-        let agents = canonicalPath(FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents", isDirectory: true))
-        guard canonicalPath(item.plistURL.deletingLastPathComponent()) == agents,
-              !isSymlink(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")),
-              item.plistURL.pathExtension.lowercased() == "plist",
-              isRegularFile(item.plistURL),
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let library = home.appendingPathComponent("Library", isDirectory: true)
+        let agentsURL = library.appendingPathComponent("LaunchAgents", isDirectory: true)
+        // 配置文件必须是 ~/Library/LaunchAgents 里的直接子项；Library 和 LaunchAgents 都不能是符号链接。
+        guard !isSymlink(library), !isSymlink(agentsURL),
+              canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL)
+        else { throw RemovalError.notUserAgent }
+        guard item.plistURL.pathExtension.lowercased() == "plist", isRegularFile(item.plistURL),
               isValidLabel(item.label)
-        else {
-            throw RemovalError.notUserAgent
-        }
+        else { throw RemovalError.unusualFile }
+        let before = identity(of: item.plistURL)
         // 只有正在运行的服务确实是从这个文件加载的才停止它；
         // 同一个 Label 也可能来自 /Library/LaunchAgents，那就不去动它。
         let service = "gui/\(getuid())/\(item.label)"
-        let printed = await SystemCommand(executable: "/bin/launchctl", arguments: ["print", service]).run()
+        let printed = await SystemCommand(executable: "/bin/launchctl", arguments: ["print", service]).run(timeout: 10)
+        // 等命令期间目录或文件可能被换掉：再核对一次，任何变化都停下
+        guard !isSymlink(library), !isSymlink(agentsURL),
+              canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
+              before != nil, identity(of: item.plistURL) == before
+        else { throw RemovalError.changed }
         if printed.succeeded, let loaded = loadedPlistPath(fromLaunchctlPrint: printed.output),
            canonicalPath(URL(fileURLWithPath: loaded)) == canonicalPath(item.plistURL) {
-            _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run()
+            _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run(timeout: 10)
         }
+        guard identity(of: item.plistURL) == before else { throw RemovalError.changed }
         let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
         if let failure = result.failures.first {
             throw RemovalError.failed(failure.reason)
         }
     }
 
-    /// launchd 的 Label 只允许常见字符；空串、斜杠、控制字符一律不认，免得拼出别的服务目标。
+    /// launchd 的 Label：不能为空，不能含斜杠和控制字符（免得拼出别的服务目标）。
+    /// 其他字符（@、+、空格等，例如 homebrew.mxcl.postgresql@14）都允许：参数按数组传给 launchctl，不经过 shell。
     static func isValidLabel(_ label: String) -> Bool {
-        !label.isEmpty && label.count <= 255
-            && label.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) }
+        !label.isEmpty && label.count <= 512
+            && !label.unicodeScalars.contains { $0 == "/" || CharacterSet.controlCharacters.contains($0) }
+    }
+
+    private static func identity(of url: URL) -> [UInt64]? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return nil }
+        return [UInt64(bitPattern: Int64(st.st_dev)), UInt64(st.st_ino), UInt64(st.st_mode)]
     }
 
     private static func isSymlink(_ url: URL) -> Bool {

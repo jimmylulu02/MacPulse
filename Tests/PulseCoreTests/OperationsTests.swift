@@ -156,7 +156,8 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
     #expect(LaunchItems.isValidLabel("local.ccusage-web"))
     #expect(!LaunchItems.isValidLabel(""))
     #expect(!LaunchItems.isValidLabel("com.apple.Finder/../x"))
-    #expect(!LaunchItems.isValidLabel("a b"))
+    #expect(LaunchItems.isValidLabel("homebrew.mxcl.postgresql@14"))
+    #expect(LaunchItems.isValidLabel("a b"))
     #expect(!LaunchItems.isValidLabel("bad\nlabel"))
 }
 

@@ -29,12 +29,12 @@ struct JunkView: View {
                 ToolbarSpacer(.fixed)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        let items = junk.prepareClean()
-                        guard !items.isEmpty else { return }
-                        if items.contains(where: { $0.category == .trash }) || prefs.removalChoice == .delete {
+                        let job = junk.prepareClean(choice: prefs.removalChoice)
+                        guard !job.items.isEmpty else { return }
+                        if job.items.contains(where: { $0.category == .trash }) || job.choice == .delete {
                             ui.junkConfirmPermanent = true
                         } else {
-                            Task { await junk.clean(items, choice: prefs.removalChoice) }
+                            Task { await junk.clean(job) }
                         }
                     } label: {
                         Text(junk.phase == .cleaning ? L("正在清理…", "Cleaning…") : L("清理 \(Fmt.bytes(junk.selectedSize))", "Clean \(Fmt.bytes(junk.selectedSize))"))
@@ -52,7 +52,7 @@ struct JunkView: View {
         }
         .confirmationDialog(confirmTitle, isPresented: Bindable(ui).junkConfirmPermanent) {
             Button(L("删除", "Delete"), role: .destructive) {
-                if let items = junk.pendingClean { Task { await junk.clean(items, choice: prefs.removalChoice) } }
+                if let job = junk.pendingClean { Task { await junk.clean(job) } }
             }
             Button(L("取消", "Cancel"), role: .cancel) { junk.pendingClean = nil }
         } message: {
@@ -62,8 +62,8 @@ struct JunkView: View {
 
     /// 按实际动作分开算：永久删除的部分 / 移到废纸篓的部分。
     private var pendingSplit: (permanent: UInt64, toTrash: UInt64) {
-        let items = junk.pendingClean ?? []
-        let deleteAll = prefs.removalChoice == .delete
+        let items = junk.pendingClean?.items ?? []
+        let deleteAll = junk.pendingClean?.choice == .delete
         let permanent = items.filter { deleteAll || $0.category == .trash }.reduce(UInt64(0)) { $0 + $1.size }
         let total = items.reduce(UInt64(0)) { $0 + $1.size }
         return (permanent, total - permanent)

@@ -56,15 +56,19 @@ struct MonitorView: View {
                 .help(L("进程列表的排序方式", "Sort the process list"))
             }
         }
-        .confirmationDialog(L("强制退出「\(model.ui.forceQuitPending?.name ?? "")」？", "Force quit “\(model.ui.forceQuitPending?.name ?? "")”?"),
-                            isPresented: Binding(get: { model.ui.forceQuitPending != nil }, set: { if !$0 { model.ui.forceQuitPending = nil } })) {
-            Button(L("强制退出", "Force Quit"), role: .destructive) {
-                if let p = model.ui.forceQuitPending { model.forceQuitProcess(p) }
-                model.ui.forceQuitPending = nil
+        .confirmationDialog(processActionTitle,
+                            isPresented: Binding(get: { model.ui.processActionPending != nil }, set: { if !$0 { model.ui.processActionPending = nil } })) {
+            Button(model.ui.processActionPending?.force == true ? L("强制退出", "Force Quit") : L("结束进程", "End Process"), role: .destructive) {
+                if let action = model.ui.processActionPending {
+                    if action.force { model.forceQuitProcess(action.process) } else { model.terminateProcess(action.process) }
+                }
+                model.ui.processActionPending = nil
             }
-            Button(L("取消", "Cancel"), role: .cancel) { model.ui.forceQuitPending = nil }
+            Button(L("取消", "Cancel"), role: .cancel) { model.ui.processActionPending = nil }
         } message: {
-            Text(L("进程会立即结束，未保存的内容会丢失。", "The process ends immediately. Unsaved changes will be lost."))
+            Text(model.ui.processActionPending?.force == true
+                 ? L("进程会立即结束，未保存的内容会丢失。", "The process ends immediately. Unsaved changes will be lost.")
+                 : L("会给这个进程发送结束信号，它可能来不及保存未存的内容。", "MacPulse sends this process a terminate signal. It may not get to save unsaved changes."))
         }
     }
 
@@ -188,6 +192,13 @@ struct MonitorView: View {
         }
     }
 
+    private var processActionTitle: String {
+        let name = model.ui.processActionPending?.process.name ?? ""
+        return model.ui.processActionPending?.force == true
+            ? L("强制退出「\(name)」？", "Force quit “\(name)”?")
+            : L("结束进程「\(name)」？", "End process “\(name)”?")
+    }
+
     // MARK: 进程
 
     private var processesSection: some View {
@@ -205,8 +216,12 @@ struct MonitorView: View {
                         Text(Fmt.memory(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
                             .foregroundStyle(model.processSort == .memory ? .primary : .secondary)
                         Menu {
-                            Button(L("退出", "Quit")) { model.quitProcess(p) }
-                            Button(L("强制退出…", "Force Quit…")) { model.ui.forceQuitPending = p }
+                            if model.canQuitGracefully(p) {
+                                Button(L("退出", "Quit")) { model.quitProcess(p) }
+                            } else {
+                                Button(L("结束进程…", "End Process…")) { model.ui.processActionPending = PendingProcessAction(process: p, force: false) }
+                            }
+                            Button(L("强制退出…", "Force Quit…")) { model.ui.processActionPending = PendingProcessAction(process: p, force: true) }
                             if let path = p.executablePath {
                                 Divider()
                                 Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([URL(fileURLWithPath: path)]) }

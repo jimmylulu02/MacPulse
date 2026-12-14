@@ -146,6 +146,12 @@ struct UninstallerView: View {
                         .buttonStyle(.glassProminent)
                         .disabled(apps.loadingLeftovers || apps.uninstalling)
                     }
+                    if apps.sharedIdentifierWarning {
+                        Label(L("还装着另一份同样标识的「\(app.name)」，资源库里的数据是它们共用的，所以一项都没有默认勾选。",
+                                "Another copy of “\(app.name)” with the same identifier is installed. Its Library data is shared, so nothing is preselected."),
+                              systemImage: Tone.warning.symbol)
+                            .foregroundStyle(.orange)
+                    }
                     if let name = apps.quitFailedAppName {
                         Label(L("「\(name)」没有退出，卸载没有执行。请先在应用里保存并退出，再试一次。",
                                 "“\(name)” didn’t quit, so nothing was removed. Save your work and quit it, then try again."),

@@ -122,8 +122,10 @@ struct JunkScan {
             guard let values = metadata(entry, category: .installerFiles), values.isSymbolicLink != true else {
                 continue
             }
-            // .app、.mpkg 这类包当成一个整体，不进去翻里面的安装文件
-            if values.isDirectory == true, values.isPackage != true {
+            // .app、.mpkg 这类包当成一个整体，不进去翻里面的安装文件；目录形式的 .pkg/.mpkg 本身算一个安装包
+            if values.isDirectory == true, values.isPackage == true {
+                if Self.installerExtensions.contains(entry.pathExtension.lowercased()) { files.append(entry) }
+            } else if values.isDirectory == true {
                 for child in children(of: entry, category: .installerFiles) {
                     guard !Task.isCancelled else { break }
                     guard Self.installerExtensions.contains(child.pathExtension.lowercased()),
