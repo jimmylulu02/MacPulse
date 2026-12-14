@@ -1,0 +1,124 @@
+import Darwin
+import Foundation
+import Security
+
+enum LaunchItems {
+    private enum RemovalError: LocalizedError {
+        case notUserAgent
+        case failed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notUserAgent: return "只能移除当前用户的启动项"
+            case .failed(let reason): return "移除启动项失败：\(reason)"
+            }
+        }
+    }
+
+    private static let defaultFlags: SecCSFlags = []
+    private static let appleRequirement: SecRequirement? = {
+        var requirement: SecRequirement?
+        let status = SecRequirementCreateWithString("anchor apple" as CFString, defaultFlags, &requirement)
+        return status == errSecSuccess ? requirement : nil
+    }()
+
+    static func scan(home: URL, includeGlobal: Bool) -> [LaunchItem] {
+        var locations: [(URL, LaunchItemScope)] = [
+            (home.appendingPathComponent("Library/LaunchAgents", isDirectory: true), .userAgent),
+        ]
+        if includeGlobal {
+            locations.append((URL(fileURLWithPath: "/Library/LaunchAgents", isDirectory: true), .globalAgent))
+            locations.append((URL(fileURLWithPath: "/Library/LaunchDaemons", isDirectory: true), .globalDaemon))
+        }
+
+        return locations.flatMap { directory, scope -> [LaunchItem] in
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            return files.filter { $0.pathExtension.lowercased() == "plist" }.compactMap {
+                load(plist: $0, scope: scope)
+            }
+        }.sorted { first, second in
+            if first.risks.isEmpty != second.risks.isEmpty { return !first.risks.isEmpty }
+            if first.label != second.label { return first.label < second.label }
+            return first.plistURL.path < second.plistURL.path
+        }
+    }
+
+    static func removeUserAgent(_ item: LaunchItem) async throws {
+        guard item.scope == .userAgent else { throw RemovalError.notUserAgent }
+        let command = SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", "gui/\(getuid())/\(item.label)"])
+        _ = await command.run()
+        let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
+        if let failure = result.failures.first {
+            throw RemovalError.failed(failure.reason)
+        }
+    }
+
+    private static func load(plist: URL, scope: LaunchItemScope) -> LaunchItem? {
+        guard let data = try? Data(contentsOf: plist),
+              let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        else { return nil }
+
+        let label = settings["Label"] as? String ?? plist.lastPathComponent
+        let configuredProgram = settings["Program"] as? String
+        let arguments = settings["ProgramArguments"] as? [String]
+        let programPath = configuredProgram.flatMap { $0.isEmpty ? nil : $0 } ?? arguments?.first
+        let program = programPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let exists = program.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        let signature = exists ? program.map(checkSignature) ?? .unknown : .unknown
+        let keepAlive = settings["KeepAlive"] as? Bool ?? (settings["KeepAlive"] is [String: Any])
+        var risks: [LaunchItemRisk] = []
+        if !exists { risks.append(.missingExecutable) }
+        if signature == .unsigned || signature == .adHoc { risks.append(.unsigned) }
+        if let program, let reason = suspiciousLocation(program) {
+            risks.append(.suspiciousLocation(reason))
+        }
+
+        return LaunchItem(label: label, plistURL: plist, scope: scope, programPath: programPath,
+                          programExists: exists, runAtLoad: settings["RunAtLoad"] as? Bool ?? false,
+                          keepAlive: keepAlive, signature: signature, risks: risks)
+    }
+
+    private static func checkSignature(_ url: URL) -> CodeSignature {
+        let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+        var code: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(canonical as CFURL, defaultFlags, &code)
+        if createStatus == errSecCSUnsigned { return .unsigned }
+        guard createStatus == errSecSuccess, let code else { return .unknown }
+
+        let validationFlags = SecCSFlags(rawValue: kSecCSDoNotValidateResources)
+        let validity = SecStaticCodeCheckValidity(code, validationFlags, appleRequirement)
+        if validity == errSecCSUnsigned { return .unsigned }
+        if validity == errSecSuccess, appleRequirement != nil { return .apple }
+        guard validity == errSecSuccess || validity == errSecCSReqFailed else { return .unknown }
+
+        var signingInfo: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &signingInfo)
+        if infoStatus == errSecCSUnsigned { return .unsigned }
+        guard infoStatus == errSecSuccess, let info = signingInfo as? [String: Any] else { return .unknown }
+        if let team = info[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
+            return .developerID(team: team)
+        }
+        if let flags = info[kSecCodeInfoFlags as String] as? NSNumber,
+           SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc) {
+            return .adHoc
+        }
+        return .unknown
+    }
+
+    private static func suspiciousLocation(_ url: URL) -> String? {
+        let temp = ["tmp"]
+        let privateTemp = ["private", "tmp"]
+        let privateVarTemp = ["private", "var", "tmp"]
+        let shared = ["Users", "Shared"]
+        for candidate in [url.standardizedFileURL, url.resolvingSymlinksInPath().standardizedFileURL] {
+            let components = Array(candidate.pathComponents.dropFirst())
+            for location in [temp, privateTemp, privateVarTemp, shared] where components.starts(with: location) {
+                return "程序位于 /\(location.joined(separator: "/"))"
+            }
+            if components.dropLast().contains(where: { $0.hasPrefix(".") }) {
+                return "程序位于隐藏目录"
+            }
+        }
+        return nil
+    }
+}
