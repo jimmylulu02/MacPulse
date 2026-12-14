@@ -64,7 +64,7 @@ struct SystemCommand: Equatable, Sendable {
             if running?.isCancelled == true { return Self.cancelledResult }
             try process.run()
             running?.attach(process)
-            let output = try Self.readOutput(pipe.fileHandleForReading, from: process, until: deadline)
+            let output = try Self.readOutput(pipe.fileHandleForReading, from: process, until: deadline, running: running)
             if let output, finished.wait(timeout: deadline) == .success {
                 if running?.isCancelled == true { return Self.cancelledResult }
                 let succeeded = process.terminationReason == .exit && process.terminationStatus == 0
@@ -86,8 +86,10 @@ struct SystemCommand: Equatable, Sendable {
         }
     }
 
+    /// 边跑边读输出。传了 running 时，每次 poll 醒来（最多等 100 毫秒）都看一下是否已取消：
+    /// 取消后马上返回 nil，不再等后台子进程关掉管道。
     private static func readOutput(_ handle: FileHandle, from process: Process,
-                                   until deadline: DispatchTime) throws -> String? {
+                                   until deadline: DispatchTime, running: RunningProcess? = nil) throws -> String? {
         let descriptor = handle.fileDescriptor
         var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         var buffer = [UInt8](repeating: 0, count: 8192)
@@ -96,6 +98,7 @@ struct SystemCommand: Equatable, Sendable {
 
         // Drain the combined pipe while the command runs so large output cannot block the child.
         while true {
+            if running?.isCancelled == true { return nil }
             let now = DispatchTime.now()
             guard now < deadline else { return nil }
             let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds

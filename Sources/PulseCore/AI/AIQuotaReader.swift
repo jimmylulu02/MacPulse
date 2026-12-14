@@ -19,7 +19,7 @@ public struct AIQuotaReader: Sendable {
         case trusted
         /// 不存在，或者不是普通的可执行文件（目录、符号链接等）。
         case notFound
-        /// 不归当前用户所有，或者别人也能改它。
+        /// 不归当前用户所有，或者别人也能改它、能在它所在的目录里把它换掉。
         case unsafePermissions
         /// 没有签名，或者签名不是 Google 的。
         case badSignature
@@ -38,18 +38,22 @@ public struct AIQuotaReader: Sendable {
         }
     }
 
-    /// Gemini：运行 ~/.gemini/bin/agy usage --json。运行前先确认它是 Google 签名、只有自己能改的普通文件。
+    /// Gemini：运行 ~/.gemini/bin/agy usage --json。运行前先确认它是 Google 签名、只有自己能改的普通文件，
+    /// 而且它所在的各层目录别人都没法换掉它。
     public func gemini(now: Date = Date()) async -> Result<AIQuota, AIQuotaError> {
-        let executable = home.appendingPathComponent(".gemini/bin/agy").path
+        let path = home.appendingPathComponent(".gemini/bin/agy").path
         let requirement = agyRequirement
-        let check = await withCheckedContinuation { continuation in
+        let (check, resolved) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Self.isTrustedAgy(at: executable, requirement: requirement))
+                continuation.resume(returning: Self.checkAgy(at: path, requirement: requirement))
             }
         }
+        // 运行检查过的那个路径（目录里的符号链接都已解析），不再经过可能被换掉的链接
+        let executable: String
         switch check {
         case .trusted:
-            break
+            guard let resolved else { return .failure(.notInstalled) }
+            executable = resolved
         case .notFound:
             return .failure(.notInstalled)
         case .unsafePermissions:
@@ -71,14 +75,110 @@ public struct AIQuotaReader: Sendable {
     }
 
     /// 检查 agy：必须是普通文件（不是符号链接、目录）且可执行，归当前用户所有、组和其他人不能写，
-    /// 并且代码签名满足 requirement。只看文件，不运行它。
+    /// 所在的各层目录别人也动不了（见 checkAgy），并且代码签名满足 requirement。只看文件，不运行它。
     static func isTrustedAgy(at path: String, requirement: String = googleAgyRequirement) -> AgyCheck {
+        checkAgy(at: path, requirement: requirement).check
+    }
+
+    /// 和 isTrustedAgy 一样，另外返回解析过目录符号链接的路径，运行时要用这个路径。
+    /// 检查完到运行前，别的账户不能把文件换掉：从文件到 / 的每一层目录（原路径和解析后的路径两条）
+    /// 都只能归自己或 root，组和其他人不能写（带粘滞位的公共目录除外），ACL 也不能允许别人加、删、改名或改权限。
+    static func checkAgy(at path: String, requirement: String = googleAgyRequirement)
+        -> (check: AgyCheck, resolvedPath: String?) {
+        // 只接受以 / 开头的完整路径
+        guard path.hasPrefix("/"), !path.hasSuffix("/"), let slash = path.lastIndex(of: "/") else { return (.notFound, nil) }
+        let name = String(path[path.index(after: slash)...])
+        let directory = parentDirectory(of: path)
+        guard name != ".", name != "..", let pointer = realpath(directory, nil) else { return (.notFound, nil) }
+        let realDirectory = String(cString: pointer)
+        free(pointer)
+        let resolved = realDirectory == "/" ? "/" + name : realDirectory + "/" + name
+
         var info = stat()
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & S_IXUSR != 0 else {
-            return .notFound
+        guard lstat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & S_IXUSR != 0 else {
+            return (.notFound, resolved)
         }
-        guard info.st_uid == getuid(), info.st_mode & 0o022 == 0 else { return .unsafePermissions }
-        return signatureSatisfies(path: path, requirement: requirement) ? .trusted : .badSignature
+        guard info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+              !aclAllowsAny(at: resolved, of: fileChangePermissions),
+              directoryChainIsSafe(from: directory, allowSymlinks: true),
+              directoryChainIsSafe(from: realDirectory, allowSymlinks: false),
+              launchPathIsSafe(for: resolved, name: name, realDirectory: realDirectory) else {
+            return (.unsafePermissions, resolved)
+        }
+        return (signatureSatisfies(path: resolved, requirement: requirement) ? .trusted : .badSignature, resolved)
+    }
+
+    /// 别人有了这些权限就能改写或换掉 agy 文件。
+    private static let fileChangePermissions = [ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_DELETE, ACL_WRITE_SECURITY,
+                                                ACL_CHANGE_OWNER, ACL_WRITE_ATTRIBUTES, ACL_WRITE_EXTATTRIBUTES]
+    /// 别人有了这些权限就能在目录里放入、删掉或改名文件，或者改目录的权限。
+    private static let directoryChangePermissions = [ACL_ADD_FILE, ACL_ADD_SUBDIRECTORY, ACL_DELETE_CHILD,
+                                                     ACL_DELETE, ACL_WRITE_SECURITY, ACL_CHANGE_OWNER]
+
+    /// Process 启动前会把路径规范化（例如 /private/var/… 变成 /var/…，改走 / 下属于 root 的链接）。
+    /// 真正启动的那个路径也要检查：各层安全，并且指向同一个目录。
+    private static func launchPathIsSafe(for resolved: String, name: String, realDirectory: String) -> Bool {
+        let launchPath = (resolved as NSString).standardizingPath
+        guard launchPath != resolved else { return true }
+        let launchDirectory = parentDirectory(of: launchPath)
+        guard launchPath.hasPrefix("/"), launchPath.hasSuffix("/" + name),
+              let pointer = realpath(launchDirectory, nil) else { return false }
+        defer { free(pointer) }
+        return String(cString: pointer) == realDirectory && directoryChainIsSafe(from: launchDirectory, allowSymlinks: true)
+    }
+
+    /// 路径的上一层（只按文字截，不解析链接）。"/a" 的上一层是 "/"。
+    private static func parentDirectory(of path: String) -> String {
+        var trimmed = Substring(path)
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        guard let slash = trimmed.lastIndex(of: "/") else { return "." }
+        let parent = trimmed[..<slash]
+        return parent.isEmpty ? "/" : String(parent)
+    }
+
+    /// 从 directory 一直到 /，每一层都只有自己或 root 能动。
+    /// allowSymlinks：原路径里的某一层可以是符号链接（它指向的地方由解析后的那条链检查）。
+    private static func directoryChainIsSafe(from directory: String, allowSymlinks: Bool) -> Bool {
+        var current = directory
+        while true {
+            var info = stat()
+            guard lstat(current, &info) == 0, info.st_uid == getuid() || info.st_uid == 0 else { return false }
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
+                // 组或其他人能写的目录，只有带粘滞位时别人才动不了不属于他的文件
+                if info.st_mode & 0o022 != 0, info.st_mode & S_ISVTX == 0 { return false }
+            case S_IFLNK where allowSymlinks:
+                break
+            default:
+                return false
+            }
+            if aclAllowsAny(at: current, of: directoryChangePermissions) { return false }
+            if current == "/" { return true }
+            let parent = parentDirectory(of: current)
+            guard parent.count < current.count else { return false }
+            current = parent
+        }
+    }
+
+    /// 扩展 ACL 里有没有「允许」条目给了其中任何一项权限。没有 ACL 算没有；读不出来按有处理。
+    /// 「拒绝」条目（例如主目录的 group:everyone deny delete）不影响。
+    private static func aclAllowsAny(at path: String, of permissions: [acl_perm_t]) -> Bool {
+        errno = 0
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno != ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        var entryID = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(acl, entryID, &entry) == 0, let current = entry {
+            entryID = ACL_NEXT_ENTRY.rawValue
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(current, &tag) == 0 else { return true }
+            guard tag == ACL_EXTENDED_ALLOW else { continue }
+            var permissionSet: acl_permset_t?
+            guard acl_get_permset(current, &permissionSet) == 0, let permissionSet else { return true }
+            // 1 表示有这项权限，-1 表示读不出来，都按有处理
+            if permissions.contains(where: { acl_get_perm_np(permissionSet, $0) != 0 }) { return true }
+        }
+        return false
     }
 
     /// 文件的代码签名有效，并且满足给定的要求。
@@ -165,23 +265,33 @@ public struct AIQuotaReader: Sendable {
         let codex = home.appendingPathComponent(".codex", isDirectory: true)
         guard manager.fileExists(atPath: codex.path) else { return .failure(.notInstalled) }
 
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
-        guard let entries = manager.enumerator(at: codex.appendingPathComponent("sessions", isDirectory: true),
-                                               includingPropertiesForKeys: Array(keys),
-                                               errorHandler: { _, _ in true }) else { return .failure(.noData) }
         let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
         var files: [(url: URL, modified: Date)] = []
         var visited = 0
-        for case let url as URL in entries {
-            visited += 1
-            if visited > codexEntryLimit { break }
-            let name = url.lastPathComponent
-            guard name.hasPrefix("rollout-"), name.hasSuffix(".jsonl"),
-                  let metadata = try? url.resourceValues(forKeys: keys),
-                  metadata.isRegularFile == true,
-                  let modified = metadata.contentModificationDate, modified >= cutoff else { continue }
-            files.append((url, modified))
+        // 目录是 sessions/年/月/日/rollout-时间-编号.jsonl：名字倒序就是从新到旧，
+        // 项数到上限时，跳过的是最旧的那些。
+        func walk(_ directory: URL, depth: Int) {
+            guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
+            for name in names.sorted(by: >) where !name.hasPrefix(".") {
+                guard visited < codexEntryLimit else { return }
+                visited += 1
+                let url = directory.appendingPathComponent(name)
+                // lstat：不跟随 sessions 里面的符号链接
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { continue }
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR where depth < 6:
+                    walk(url, depth: depth + 1)
+                case S_IFREG where name.hasPrefix("rollout-") && name.hasSuffix(".jsonl"):
+                    let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)
+                                        + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+                    if modified >= cutoff { files.append((url, modified)) }
+                default:
+                    continue
+                }
+            }
         }
+        walk(codex.appendingPathComponent("sessions", isDirectory: true), depth: 0)
         files.sort { $0.modified > $1.modified }
 
         for file in files.prefix(30) {
