@@ -210,10 +210,10 @@ final class SpeedTestModel {
         latest = history.first.map(Self.result(from:))
     }
 
-    /// 读回的记录按测速结果的同一套规则检查（和 SpeedTest.parse 一致）：
-    /// 下载、上传必须是 0 到 1e15 之间的有限数，否则整条丢掉；延迟、响应能力不合规的当作没有。
+    /// 读回的记录按测速结果的同一条规则（SpeedTest.isValidReading）检查：
+    /// 下载、上传不合规整条丢掉；延迟、响应能力不合规的当作没有。
     static func cleaned(_ r: Record) -> Record? {
-        func valid(_ v: Double) -> Bool { v.isFinite && v >= 0 && v < 1e15 }
+        let valid = SpeedTest.isValidReading
         guard valid(r.download), valid(r.upload) else { return nil }
         return Record(id: r.id, date: r.date, download: r.download, upload: r.upload,
                       rpm: r.rpm.flatMap { valid($0) ? $0 : nil }, latency: r.latency.flatMap { valid($0) ? $0 : nil },

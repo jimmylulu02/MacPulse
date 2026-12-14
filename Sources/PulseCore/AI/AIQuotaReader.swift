@@ -98,10 +98,10 @@ public struct AIQuotaReader: Sendable {
         guard lstat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & S_IXUSR != 0 else {
             return (.notFound, resolved)
         }
-        let aclBefore = aclSnapshot(resolved)
+        let aclBefore = safeACLSnapshot(resolved, forbidding: fileChangePermissions)
         guard info.st_uid == getuid(), info.st_mode & 0o022 == 0,
               volumeHonoursOwnership(resolved),
-              !aclAllowsAny(at: resolved, of: fileChangePermissions),
+              aclBefore != nil,
               directoryChainIsSafe(from: directory, allowSymlinks: true),
               directoryChainIsSafe(from: realDirectory, allowSymlinks: false),
               launchPathIsSafe(for: resolved, name: name, realDirectory: realDirectory),
@@ -159,19 +159,36 @@ public struct AIQuotaReader: Sendable {
             && after.st_gid == before.st_gid && after.st_ino == before.st_ino && after.st_dev == before.st_dev
     }
 
-    /// 扩展 ACL 的文字形式，用来比较前后两次是否一样。没有 ACL 返回空字符串，读不出来返回 nil。
-    static func aclSnapshot(_ path: String) -> String? {
+    /// 扩展 ACL 的二进制形式（acl_copy_ext），用来比较前后两次是否一样。没有 ACL 返回空数组，读不出来返回 nil。
+    /// 不用文字形式：转成文字要查用户名、组名，目录服务一时连不上时，ACL 没变也会比出不一样。
+    static func aclSnapshot(_ path: String) -> [UInt8]? {
         errno = 0
-        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT ? "" : nil }
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT ? [] : nil }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
-        var length = 0
-        guard let text = acl_to_text(acl, &length) else { return nil }
-        defer { acl_free(UnsafeMutableRawPointer(text)) }
-        return String(cString: text)
+        return externalForm(of: acl)
+    }
+
+    /// 只读一次 ACL：检查用的和最后拿来比较的是同一份。
+    /// 有「允许」条目给了其中任何一项权限，或者读不出来，返回 nil；否则返回这份 ACL 的二进制形式。
+    private static func safeACLSnapshot(_ path: String, forbidding permissions: [acl_perm_t]) -> [UInt8]? {
+        errno = 0
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT ? [] : nil }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        guard !allowsAny(acl, of: permissions) else { return nil }
+        return externalForm(of: acl)
+    }
+
+    private static func externalForm(of acl: acl_t) -> [UInt8]? {
+        let size = acl_size(acl)
+        guard size > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        let copied = bytes.withUnsafeMutableBytes { acl_copy_ext($0.baseAddress, acl, size) }
+        guard copied > 0, copied <= size else { return nil }
+        return Array(bytes.prefix(copied))
     }
 
     /// 检查期间只改了 ACL（权限位没动）也要发现：开始时和结束时的 ACL 必须一样。
-    static func aclUnchanged(_ path: String, since before: String?) -> Bool {
+    static func aclUnchanged(_ path: String, since before: [UInt8]?) -> Bool {
         guard let before, let after = aclSnapshot(path) else { return false }
         return after == before
     }
@@ -183,7 +200,7 @@ public struct AIQuotaReader: Sendable {
         while true {
             var info = stat()
             guard lstat(current, &info) == 0, info.st_uid == getuid() || info.st_uid == 0 else { return false }
-            let aclBefore = aclSnapshot(current)
+            let aclBefore = safeACLSnapshot(current, forbidding: directoryChangePermissions)
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 // 组或其他人能写的目录，只有带粘滞位时别人才动不了不属于他的文件
@@ -193,7 +210,7 @@ public struct AIQuotaReader: Sendable {
             default:
                 return false
             }
-            if aclAllowsAny(at: current, of: directoryChangePermissions) { return false }
+            if aclBefore == nil { return false }
             if !volumeHonoursOwnership(current) { return false }
             // 权限位和 ACL 是分开读的：再读一次，确认这期间没被改过
             if !metadataUnchanged(current, since: info) || !aclUnchanged(current, since: aclBefore) { return false }
@@ -215,12 +232,9 @@ public struct AIQuotaReader: Sendable {
             && (info.f_owner == 0 || info.f_owner == getuid())
     }
 
-    /// 扩展 ACL 里有没有「允许」条目给了其中任何一项权限。没有 ACL 算没有；读不出来按有处理。
+    /// ACL 里有没有「允许」条目给了其中任何一项权限。条目读不出来按有处理。
     /// 「拒绝」条目（例如主目录的 group:everyone deny delete）不影响。
-    private static func aclAllowsAny(at path: String, of permissions: [acl_perm_t]) -> Bool {
-        errno = 0
-        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return errno != ENOENT }
-        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+    private static func allowsAny(_ acl: acl_t, of permissions: [acl_perm_t]) -> Bool {
         var entry: acl_entry_t?
         var entryID = ACL_FIRST_ENTRY.rawValue
         while acl_get_entry(acl, entryID, &entry) == 0, let current = entry {

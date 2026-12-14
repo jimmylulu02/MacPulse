@@ -20,8 +20,8 @@ public enum SpeedTest {
 
     /// 在后台线程跑测速工具并解析输出。任务被取消时，取消回调里马上结束进程（不等后台线程发现）。
     /// 测试里用假的可执行文件代替 networkQuality。
-    /// 公开只是为了 App 里的「测速时退出」自检（QuitDrill）能用一个假的测速程序走完整流程。
-    public static func run(executable: String, arguments: [String], timeout: TimeInterval) async -> Result<SpeedTestResult, SpeedTestError> {
+    /// package：只给同一个包里的 App 用（调试版的「测速时退出」自检 QuitDrill），包外看不到。
+    package static func run(executable: String, arguments: [String], timeout: TimeInterval) async -> Result<SpeedTestResult, SpeedTestError> {
         let cancellation = Cancellation()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -40,8 +40,8 @@ public enum SpeedTest {
     public static func parse(json: Data, date: Date) -> SpeedTestResult? {
         guard let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
               object["error_code"] == nil,
-              let download = number(object["dl_throughput"]), download >= 0,
-              let upload = number(object["ul_throughput"]), upload >= 0 else { return nil }
+              let download = reading(object["dl_throughput"]),
+              let upload = reading(object["ul_throughput"]) else { return nil }
 
         let other = object["other"] as? [String: Any]
         let counts = other?["interface-type"] as? [String: Any] ?? [:]
@@ -53,8 +53,8 @@ public enum SpeedTest {
         return SpeedTestResult(
             downloadBitsPerSecond: download,
             uploadBitsPerSecond: upload,
-            responsivenessRPM: number(object["responsiveness"]).flatMap { $0 >= 0 ? $0 : nil },
-            idleLatencyMilliseconds: number(object["base_rtt"]).flatMap { $0 >= 0 ? $0 : nil },
+            responsivenessRPM: reading(object["responsiveness"]),
+            idleLatencyMilliseconds: reading(object["base_rtt"]),
             interfaceName: object["interface_name"] as? String,
             connection: connection,
             date: date
@@ -83,6 +83,16 @@ public enum SpeedTest {
         default:
             return tr("测速失败（代码 \(code)），请检查网络连接", "The speed test failed (code \(code)). Check your network connection.")
         }
+    }
+
+    /// 一项测速读数（速率、延迟、响应能力）是否有效：有限、不是负数、不大得离谱。
+    /// 新测出的结果和读回的历史记录都按这一条判断。
+    package static func isValidReading(_ value: Double) -> Bool {
+        value.isFinite && value >= 0 && value < 1e15
+    }
+
+    private static func reading(_ value: Any?) -> Double? {
+        number(value).flatMap { isValidReading($0) ? $0 : nil }
     }
 
     /// JSON 里的数字：不接受 true/false、无穷大、NaN 和大得离谱的值（界面会把它们转成整数显示）。
