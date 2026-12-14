@@ -6,9 +6,11 @@ import PulseCore
 
 struct UninstallerView: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmQuit = false
-
     private var apps: UninstallerModel { model.apps }
+    private var confirmQuit: Bool {
+        get { model.ui.uninstallConfirmQuit }
+        nonmutating set { model.ui.uninstallConfirmQuit = newValue }
+    }
 
     var body: some View {
         @Bindable var apps = apps
@@ -35,7 +37,7 @@ struct UninstallerView: View {
             }
         }
         .task { if !apps.loaded { await apps.load() } }
-        .alert(L("先退出「\(apps.selectedApp?.name ?? "")」？", "Quit “\(apps.selectedApp?.name ?? "")” first?"), isPresented: $confirmQuit) {
+        .alert(L("先退出「\(apps.selectedApp?.name ?? "")」？", "Quit “\(apps.selectedApp?.name ?? "")” first?"), isPresented: Bindable(model.ui).uninstallConfirmQuit) {
             Button(L("退出并卸载", "Quit and Uninstall")) {
                 guard let app = apps.selectedApp else { return }
                 Task {
@@ -161,9 +163,11 @@ struct UninstallerView: View {
 
 struct LaunchItemsView: View {
     @Environment(AppModel.self) private var model
-    @State private var pendingRemove: LaunchItem?
-
     private var launch: LaunchItemsModel { model.launch }
+    private var pendingRemove: LaunchItem? {
+        get { model.ui.launchPendingRemove }
+        nonmutating set { model.ui.launchPendingRemove = newValue }
+    }
 
     var body: some View {
         Group {
@@ -356,7 +360,10 @@ struct SecurityView: View {
 
 struct MaintenanceView: View {
     @Environment(AppModel.self) private var model
-    @State private var expandedOutput: Set<MaintenanceTask> = []
+    private var expandedOutput: Set<MaintenanceTask> {
+        get { model.ui.maintenanceExpandedOutput }
+        nonmutating set { model.ui.maintenanceExpandedOutput = newValue }
+    }
 
     var body: some View {
         ScrollView {

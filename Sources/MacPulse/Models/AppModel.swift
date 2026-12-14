@@ -73,6 +73,22 @@ enum SmartScanState: Equatable {
     case idle, running, finished(Date)
 }
 
+/// 页面里的临时界面状态（展开、确认框等）。
+/// 命令行工具里没有 SwiftUI 的 @State 宏插件，所以统一放在这里。
+@MainActor
+@Observable
+final class UIState {
+    var junkExpanded: Set<JunkCategory> = []
+    var junkConfirmPermanent = false
+    var largeConfirmDelete = false
+    var spacePendingDelete: FolderNode?
+    var uninstallConfirmQuit = false
+    var launchPendingRemove: LaunchItem?
+    var maintenanceExpandedOutput: Set<MaintenanceTask> = []
+    var launchAtLogin = false
+    var loginError: String?
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -98,6 +114,7 @@ final class AppModel {
     let apps = UninstallerModel()
     let launch = LaunchItemsModel()
     let maintenance = MaintenanceModel()
+    let ui = UIState()
 
     /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
     var mainWindowVisible = false

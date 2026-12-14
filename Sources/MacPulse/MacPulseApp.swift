@@ -5,8 +5,8 @@ import PulseCore
 @main
 struct MacPulseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = AppModel.shared
-    @State private var prefs = Prefs.shared
+    private let model = AppModel.shared
+    private let prefs = Prefs.shared
 
     var body: some Scene {
         Window("MacPulse", id: "main") {
@@ -26,7 +26,7 @@ struct MacPulseApp: App {
                 .id(prefs.isChinese)
         }
 
-        MenuBarExtra(isInserted: $prefs.showMenuBarExtra) {
+        MenuBarExtra(isInserted: Bindable(prefs).showMenuBarExtra) {
             MenuBarPanel()
                 .environment(model)
                 .environment(prefs)

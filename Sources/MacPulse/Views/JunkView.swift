@@ -4,10 +4,8 @@ import PulseCore
 struct JunkView: View {
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
-    @State private var expanded: Set<JunkCategory> = []
-    @State private var confirmPermanent = false
-
     private var junk: JunkModel { model.junk }
+    private var ui: UIState { model.ui }
 
     var body: some View {
         Group {
@@ -32,7 +30,7 @@ struct JunkView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         if junk.selectionIncludesPermanent || prefs.removalChoice == .delete {
-                            confirmPermanent = true
+                            ui.junkConfirmPermanent = true
                         } else {
                             Task { await junk.clean(choice: prefs.removalChoice) }
                         }
@@ -50,7 +48,7 @@ struct JunkView: View {
                 }
             }
         }
-        .confirmationDialog(confirmTitle, isPresented: $confirmPermanent) {
+        .confirmationDialog(confirmTitle, isPresented: Bindable(ui).junkConfirmPermanent) {
             Button(L("删除", "Delete"), role: .destructive) {
                 Task { await junk.clean(choice: prefs.removalChoice) }
             }
@@ -136,7 +134,7 @@ struct JunkView: View {
     }
 
     private func categoryBlock(_ c: JunkCategory, items: [JunkItem], last: Bool) -> some View {
-        let isOpen = expanded.contains(c)
+        let isOpen = ui.junkExpanded.contains(c)
         let total = items.reduce(0) { $0 + $1.size }
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -147,7 +145,7 @@ struct JunkView: View {
                     .labelsHidden()
                     .accessibilityLabel(L("选择全部\(c.title)", "Select all \(c.title)"))
                 Button {
-                    if isOpen { expanded.remove(c) } else { expanded.insert(c) }
+                    if isOpen { ui.junkExpanded.remove(c) } else { ui.junkExpanded.insert(c) }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: symbol(for: c)).frame(width: 20).foregroundStyle(.secondary)

@@ -6,9 +6,8 @@ import PulseCore
 struct LargeFilesView: View {
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
-    @State private var confirmDelete = false
-
     private var large: LargeFilesModel { model.large }
+    private var ui: UIState { model.ui }
 
     var body: some View {
         @Bindable var large = large
@@ -52,7 +51,7 @@ struct LargeFilesView: View {
                 ToolbarSpacer(.fixed)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        if prefs.removalChoice == .delete { confirmDelete = true }
+                        if prefs.removalChoice == .delete { ui.largeConfirmDelete = true }
                         else { Task { await large.remove(large.selectedFiles, choice: prefs.removalChoice) } }
                     } label: {
                         Text(removeTitle).monospacedDigit()
@@ -63,7 +62,7 @@ struct LargeFilesView: View {
             }
         }
         .confirmationDialog(L("永久删除选中的 \(large.selection.count) 个文件？", "Delete \(large.selection.count) files permanently?"),
-                            isPresented: $confirmDelete) {
+                            isPresented: Bindable(ui).largeConfirmDelete) {
             Button(L("删除", "Delete"), role: .destructive) {
                 Task { await large.remove(large.selectedFiles, choice: prefs.removalChoice) }
             }
@@ -130,7 +129,7 @@ struct LargeFilesView: View {
             let targets = large.files.filter { ids.contains($0.id) }
             Button(L("在访达中显示", "Show in Finder")) { Finder.reveal(targets.map(\.url)) }
             Button(prefs.removalChoice == .trash ? L("移到废纸篓", "Move to Trash") : L("删除", "Delete")) {
-                if prefs.removalChoice == .delete { large.selection = ids; confirmDelete = true }
+                if prefs.removalChoice == .delete { large.selection = ids; ui.largeConfirmDelete = true }
                 else { Task { await large.remove(targets, choice: prefs.removalChoice) } }
             }
         } primaryAction: { ids in
@@ -144,9 +143,12 @@ struct LargeFilesView: View {
 struct SpaceLensView: View {
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
-    @State private var pendingDelete: FolderNode?
-
     private var space: SpaceLensModel { model.space }
+    private var ui: UIState { model.ui }
+    private var pendingDelete: FolderNode? {
+        get { ui.spacePendingDelete }
+        nonmutating set { ui.spacePendingDelete = newValue }
+    }
 
     var body: some View {
         Group {
@@ -243,7 +245,7 @@ struct SpaceLensView: View {
             }
             .frame(height: 8)
             Text(Fmt.bytes(child.size)).monospacedDigit().frame(width: 80, alignment: .trailing)
-            Image(systemName: "chevron.right").foregroundStyle(canOpen ? .secondary : .clear).frame(width: 12)
+            Image(systemName: "chevron.right").foregroundStyle(.secondary).opacity(canOpen ? 1 : 0).frame(width: 12)
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())

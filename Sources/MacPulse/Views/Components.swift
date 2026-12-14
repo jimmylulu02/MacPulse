@@ -194,8 +194,6 @@ struct RemovalBanner: View {
     var movedToTrash = true
     var onDismiss: () -> Void
 
-    @State private var showFailures = false
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -206,12 +204,6 @@ struct RemovalBanner: View {
                      : L("已删除 \(result.removed.count) 项，释放 \(Fmt.bytes(result.freedBytes))", "Deleted \(result.removed.count) items, freed \(Fmt.bytes(result.freedBytes))"))
                     .monospacedDigit()
                 Spacer()
-                if !result.failures.isEmpty {
-                    Button(showFailures ? L("收起", "Hide") : L("\(result.failures.count) 项没删掉", "\(result.failures.count) failed")) {
-                        showFailures.toggle()
-                    }
-                    .buttonStyle(.link)
-                }
                 Button(action: onDismiss) { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(L("关闭提示", "Dismiss"))
@@ -221,12 +213,15 @@ struct RemovalBanner: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if showFailures {
-                ForEach(result.failures, id: \.self) { f in
-                    Text("\(Fmt.path(f.url)) — \(f.reason)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+            if !result.failures.isEmpty {
+                DisclosureGroup(L("\(result.failures.count) 项没删掉", "\(result.failures.count) items couldn’t be removed")) {
+                    ForEach(result.failures, id: \.self) { f in
+                        Text("\(Fmt.path(f.url)) — \(f.reason)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
         }

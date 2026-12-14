@@ -134,8 +134,15 @@ struct SettingsView: View {
 
 private struct GeneralSettings: View {
     @Environment(Prefs.self) private var prefs
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var loginError: String?
+    @Environment(AppModel.self) private var model
+    private var launchAtLogin: Bool {
+        get { model.ui.launchAtLogin }
+        nonmutating set { model.ui.launchAtLogin = newValue }
+    }
+    private var loginError: String? {
+        get { model.ui.loginError }
+        nonmutating set { model.ui.loginError = newValue }
+    }
 
     var body: some View {
         @Bindable var prefs = prefs
@@ -184,6 +191,7 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { launchAtLogin = SMAppService.mainApp.status == .enabled }
     }
 }
 
