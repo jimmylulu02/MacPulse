@@ -176,14 +176,18 @@ struct MonitorView: View {
             }
             .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 9) {
-                SectionTitle(title: L("网络与系统", "Network and System"))
+                // 没有电池时，开机时长和温度已经在左边的「系统」里，这里只放网络
+                let systemShownElsewhere = s.battery == nil
+                SectionTitle(title: systemShownElsewhere ? L("网络", "Network") : L("网络与系统", "Network and System"))
                 GroupPanel {
                     kv(L("网卡", "Interface"), [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—"))
                     kv(L("本机 IP", "Local IP"), s.network.localIPv4 ?? "—")
                     kv(L("开机以来收", "Received"), Fmt.bytes(s.network.totalReceived))
-                    kv(L("开机以来发", "Sent"), Fmt.bytes(s.network.totalSent))
-                    kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
-                    kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
+                    kv(L("开机以来发", "Sent"), Fmt.bytes(s.network.totalSent), last: systemShownElsewhere)
+                    if !systemShownElsewhere {
+                        kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
+                        kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
+                    }
                 }
             }
             .frame(maxWidth: .infinity)

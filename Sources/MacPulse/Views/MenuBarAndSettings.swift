@@ -161,11 +161,11 @@ struct MenuBarPanel: View {
                       systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                     .font(.callout)
-                // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面
-                if let up = model.snapshot?.uptime {
-                    Text(L("已开机 \(Fmt.uptime(up))", "Up \(Fmt.uptime(up))"))
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                }
+                // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面。
+                // 第一次读数还没回来时先显示「—」占住这一行，读数到了下面的内容不会被往下推
+                let up = model.snapshot.map { Fmt.uptime($0.uptime) } ?? "—"
+                Text(L("已开机 \(up)", "Up \(up)"))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
             Spacer()
             Menu {

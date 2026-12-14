@@ -35,14 +35,16 @@ func panelSnapshots() async throws {
     await model.sampleNow()
     try? await Task.sleep(for: .seconds(1.2))
     await model.sampleNow()
-    for chinese in [true, false] {
+    // 面板要真的有「CPU 占用最高」的数据，不然截图里这一段是空的也看不出来
+    #expect(!model.panelProcesses.isEmpty)
+    for (chinese, dark) in [(true, true), (false, true), (true, false), (false, false)] {
         PulseLanguage.isChinese = chinese
         model.panelPage = .status
         let host = NSHostingView(rootView: MenuBarPanel().environment(model).environment(Prefs.shared)
             .background(Color(nsColor: .windowBackgroundColor)))
         let size = host.fittingSize
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
@@ -50,6 +52,27 @@ func panelSnapshots() async throws {
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         let png = try #require(rep.representation(using: .png, properties: [:]))
-        try png.write(to: out.appendingPathComponent(chinese ? "panel_zh.png" : "panel_en.png"))
+        let name = (chinese ? "panel_zh" : "panel_en") + (dark ? "" : "_light") + ".png"
+        try png.write(to: out.appendingPathComponent(name))
+    }
+
+    // 主窗口「实时监控」页，假装是没有电池的台式机：开机时长、温度只应出现一次
+    if var desktop = model.snapshot {
+        desktop.battery = nil
+        model.snapshot = desktop
+        PulseLanguage.isChinese = true
+        let host = NSHostingView(rootView: MonitorView().environment(model).environment(Prefs.shared)
+            .frame(width: 1000, height: 1100).background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 1100), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 1100)
+        host.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(300))
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: out.appendingPathComponent("monitor_desktop_zh.png"))
     }
 }
