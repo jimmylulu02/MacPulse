@@ -1,12 +1,116 @@
 import SwiftUI
+import AppKit
 import PulseCore
 
 @main
 struct MacPulseApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model = AppModel.shared
+    @State private var prefs = Prefs.shared
+
     var body: some Scene {
-        WindowGroup("MacPulse") {
-            Text("MacPulse")
-                .frame(width: 400, height: 300)
+        Window("MacPulse", id: "main") {
+            MainView()
+                .environment(model)
+                .environment(prefs)
+                .id(prefs.isChinese)            // 切换语言时整体重建，所有文字立即换
+                .frame(minWidth: 860, minHeight: 560)
+        }
+        .defaultSize(width: 1080, height: 720)
+        .commands { AppCommands(model: model, prefs: prefs) }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+                .environment(prefs)
+                .id(prefs.isChinese)
+        }
+
+        MenuBarExtra(isInserted: $prefs.showMenuBarExtra) {
+            MenuBarPanel()
+                .environment(model)
+                .environment(prefs)
+                .id(prefs.isChinese)
+        } label: {
+            MenuBarLabel(model: model, prefs: prefs)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { @MainActor in AppModel.shared.start() }
+    }
+
+    /// 关掉主窗口后继续在菜单栏运行。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+/// 菜单栏上的图标（可选带一个数字）。图标用 SF 符号，系统自动适配浅色/深色菜单栏。
+struct MenuBarLabel: View {
+    let model: AppModel
+    let prefs: Prefs
+
+    var body: some View {
+        let symbol = model.attentionCount > 0 ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent"
+        switch prefs.menuBarMetric {
+        case .none:
+            Image(systemName: symbol)
+                .accessibilityLabel("MacPulse")
+        case .cpu:
+            Label(Fmt.percent(model.snapshot?.cpu.total ?? 0), systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .monospacedDigit()
+        case .memory:
+            Label(Fmt.percent(model.memoryFraction), systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .monospacedDigit()
+        }
+    }
+}
+
+/// 菜单栏里的命令：每个功能都能从菜单走到（HIG：the-menu-bar.md）。
+struct AppCommands: Commands {
+    let model: AppModel
+    let prefs: Prefs
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+        CommandMenu(L("扫描", "Scan")) {
+            Button(L("智能扫描", "Smart Scan")) {
+                openWindow(id: "main")
+                model.selection = .overview
+                model.runSmartScan()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(model.smartScan == .running)
+            Divider()
+            Button(L("扫描系统垃圾", "Scan System Junk")) {
+                openWindow(id: "main")
+                model.selection = .junk
+                Task { await model.junk.scan() }
+            }
+            Button(L("查找大文件", "Find Large Files")) {
+                openWindow(id: "main")
+                model.selection = .largeFiles
+                Task { await model.large.scan(thresholdMB: prefs.largeFileThresholdMB) }
+            }
+        }
+        CommandGroup(before: .sidebar) {
+            ForEach(AppSection.allCases) { section in
+                Button(section.title) {
+                    openWindow(id: "main")
+                    model.selection = section
+                }
+                .keyboardShortcut(KeyEquivalent(section.shortcut), modifiers: .command)
+            }
+            Divider()
+        }
+        CommandGroup(after: .windowArrangement) {
+            Button(L("主窗口", "Main Window")) { openWindow(id: "main") }
+                .keyboardShortcut("0", modifiers: .command)
         }
     }
 }

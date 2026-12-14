@@ -1,0 +1,100 @@
+import Foundation
+import Observation
+import PulseCore
+
+/// 界面语言。「跟随系统」时按系统首选语言判断是否中文。
+enum AppLanguage: String, CaseIterable, Identifiable {
+    case system, chinese, english
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return L("跟随系统", "Match System")
+        case .chinese: return "简体中文"
+        case .english: return "English"
+        }
+    }
+}
+
+enum MenuBarMetric: String, CaseIterable, Identifiable {
+    case none, cpu, memory
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .none: return L("只显示图标", "Icon Only")
+        case .cpu: return L("CPU 占用", "CPU Usage")
+        case .memory: return L("内存占用", "Memory Usage")
+        }
+    }
+}
+
+enum RemovalChoice: String, CaseIterable, Identifiable {
+    case trash, delete
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .trash: return L("移到废纸篓（可恢复）", "Move to Trash (recoverable)")
+        case .delete: return L("直接删除（无法恢复）", "Delete Immediately (can’t be undone)")
+        }
+    }
+}
+
+/// 全部用户设置，存 UserDefaults。@Observable：界面读到的属性变了会自动刷新。
+@Observable
+final class Prefs {
+    @MainActor static let shared = Prefs()
+
+    private let defaults = UserDefaults.standard
+
+    var language: AppLanguage {
+        didSet {
+            defaults.set(language.rawValue, forKey: "language")
+            applyLanguage()
+        }
+    }
+    var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: "showMenuBarExtra") } }
+    var menuBarMetric: MenuBarMetric { didSet { defaults.set(menuBarMetric.rawValue, forKey: "menuBarMetric") } }
+    /// 窗口可见时的刷新间隔（秒）。窗口都关着、只剩菜单栏时自动放慢到至少 5 秒。
+    var refreshInterval: Double { didSet { defaults.set(refreshInterval, forKey: "refreshInterval") } }
+    var removalChoice: RemovalChoice { didSet { defaults.set(removalChoice.rawValue, forKey: "removalChoice") } }
+    var largeFileThresholdMB: Int { didSet { defaults.set(largeFileThresholdMB, forKey: "largeFileThresholdMB") } }
+
+    /// 当前是否显示中文（由 language 推出来，供 L() 使用）。
+    private(set) var isChinese: Bool = true
+
+    private init() {
+        language = AppLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
+        showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
+        menuBarMetric = MenuBarMetric(rawValue: defaults.string(forKey: "menuBarMetric") ?? "") ?? .cpu
+        let interval = defaults.double(forKey: "refreshInterval")
+        refreshInterval = interval > 0 ? interval : 2
+        removalChoice = RemovalChoice(rawValue: defaults.string(forKey: "removalChoice") ?? "") ?? .trash
+        let threshold = defaults.integer(forKey: "largeFileThresholdMB")
+        largeFileThresholdMB = threshold > 0 ? threshold : 100
+        applyLanguage()
+    }
+
+    private func applyLanguage() {
+        switch language {
+        case .chinese: isChinese = true
+        case .english: isChinese = false
+        case .system:
+            let first = Locale.preferredLanguages.first ?? "en"
+            isChinese = first.hasPrefix("zh")
+        }
+        PulseLanguage.isChinese = isChinese
+        // 系统提供的菜单（编辑、窗口等）跟随 AppleLanguages，重启应用后生效。
+        switch language {
+        case .system: defaults.removeObject(forKey: "AppleLanguages")
+        case .chinese: defaults.set(["zh-Hans", "en"], forKey: "AppleLanguages")
+        case .english: defaults.set(["en", "zh-Hans"], forKey: "AppleLanguages")
+        }
+    }
+
+    var locale: Locale { Locale(identifier: isChinese ? "zh_CN" : "en_US") }
+}
+
+/// 双语文字：L("中文", "English")。任何线程可调用；切换语言时根视图用 .id(isChinese) 整体重建来刷新。
+func L(_ zh: String, _ en: String) -> String {
+    PulseLanguage.isChinese ? zh : en
+}

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "MacPulse",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("26.0")],
     products: [
         .executable(name: "MacPulse", targets: ["MacPulse"]),
     ],

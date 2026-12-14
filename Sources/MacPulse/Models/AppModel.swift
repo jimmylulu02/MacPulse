@@ -1,0 +1,286 @@
+import Foundation
+import Observation
+import AppKit
+import PulseCore
+
+/// 侧边栏的各个功能页。
+enum AppSection: String, CaseIterable, Identifiable, Hashable {
+    case overview, monitor, junk, largeFiles, spaceLens, uninstaller, launchItems, security, maintenance
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return L("概览", "Overview")
+        case .monitor: return L("实时监控", "Monitor")
+        case .junk: return L("系统垃圾", "System Junk")
+        case .largeFiles: return L("大文件", "Large Files")
+        case .spaceLens: return L("空间透镜", "Space Lens")
+        case .uninstaller: return L("应用卸载", "Uninstaller")
+        case .launchItems: return L("启动项", "Startup Items")
+        case .security: return L("安全", "Security")
+        case .maintenance: return L("维护", "Maintenance")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .overview: return "gauge.with.dots.needle.50percent"
+        case .monitor: return "waveform.path.ecg"
+        case .junk: return "trash"
+        case .largeFiles: return "doc.text.magnifyingglass"
+        case .spaceLens: return "chart.pie"
+        case .uninstaller: return "square.grid.2x2"
+        case .launchItems: return "power"
+        case .security: return "lock.shield"
+        case .maintenance: return "wrench.and.screwdriver"
+        }
+    }
+
+    /// 菜单「显示」里的快捷键 ⌘1…⌘9。
+    var shortcut: Character {
+        Character(String((AppSection.allCases.firstIndex(of: self) ?? 0) + 1))
+    }
+}
+
+/// 实时监控图表用的一个采样点。
+struct HistoryPoint: Identifiable, Sendable {
+    let id: Int
+    let date: Date
+    let cpu: Double
+    let cpuUser: Double
+    let cpuSystem: Double
+    let memory: Double
+    let download: Double
+    let upload: Double
+    let diskRead: Double
+    let diskWrite: Double
+    let gpu: Double?
+}
+
+/// 概览和菜单栏里「需要注意」的事项。
+struct HealthIssue: Identifiable {
+    enum Severity { case warning, critical, info }
+    let id: String
+    let severity: Severity
+    let title: String
+    let actionTitle: String
+    let target: AppSection?
+    let settingsURL: URL?
+}
+
+enum SmartScanState: Equatable {
+    case idle, running, finished(Date)
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    let monitor = SystemMonitor()
+    let prefs = Prefs.shared
+
+    var info: SystemInfo?
+    var snapshot: SystemSnapshot?
+    var history: [HistoryPoint] = []
+    var processes: [ProcessSample] = []
+    var processSort: ProcessSort = .cpu
+    var security: SecurityStatus?
+    var securityLoading = false
+
+    var selection: AppSection? = .overview
+    var smartScan: SmartScanState = .idle
+
+    let junk = JunkModel()
+    let large = LargeFilesModel()
+    let space = SpaceLensModel()
+    let apps = UninstallerModel()
+    let launch = LaunchItemsModel()
+    let maintenance = MaintenanceModel()
+
+    /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
+    var mainWindowVisible = false
+    var panelVisible = false
+
+    private var loop: Task<Void, Never>?
+    private var lastSample = Date.distantPast
+    private var historyCounter = 0
+
+    private init() {}
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            await self?.runLoop()
+        }
+    }
+
+    private func runLoop() async {
+        let monitor = self.monitor
+        info = await Task.detached(priority: .utility) { monitor.systemInfo() }.value
+        Task { await refreshSecurity() }
+        while !Task.isCancelled {
+            let visible = mainWindowVisible || panelVisible
+            let interval = visible ? prefs.refreshInterval : max(5, prefs.refreshInterval)
+            if Date().timeIntervalSince(lastSample) >= interval {
+                await sampleNow()
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
+    /// 立即采样一次（打开窗口或面板时调用，不用等下一个周期）。
+    func sampleNow() async {
+        lastSample = Date()
+        let monitor = self.monitor
+        let wantProcesses = panelVisible || (mainWindowVisible && (selection == .monitor || selection == .overview))
+        let sort = processSort
+        let result = await Task.detached(priority: .utility) { () -> (SystemSnapshot, [ProcessSample]?) in
+            let snap = monitor.sample()
+            let procs = wantProcesses ? monitor.topProcesses(limit: 60, sortBy: sort) : nil
+            return (snap, procs)
+        }.value
+        snapshot = result.0
+        if let procs = result.1 { processes = procs }
+        appendHistory(result.0)
+    }
+
+    private func appendHistory(_ s: SystemSnapshot) {
+        historyCounter += 1
+        let mem = s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : 0
+        history.append(HistoryPoint(
+            id: historyCounter, date: s.timestamp, cpu: s.cpu.total, cpuUser: s.cpu.user, cpuSystem: s.cpu.system,
+            memory: mem, download: s.network.downloadBytesPerSecond, upload: s.network.uploadBytesPerSecond,
+            diskRead: s.diskIO.readBytesPerSecond, diskWrite: s.diskIO.writeBytesPerSecond, gpu: s.gpu.utilization))
+        if history.count > 150 { history.removeFirst(history.count - 150) }
+    }
+
+    func refreshSecurity() async {
+        securityLoading = true
+        security = await Task.detached(priority: .utility) { await SecurityAuditor.check() }.value
+        securityLoading = false
+    }
+
+    // MARK: 智能扫描
+
+    func runSmartScan() {
+        guard smartScan != .running else { return }
+        smartScan = .running
+        Task {
+            async let junkScan: Void = junk.scan()
+            async let launchScan: Void = launch.scan()
+            async let security: Void = refreshSecurity()
+            _ = await (junkScan, launchScan, security)
+            smartScan = .finished(Date())
+        }
+    }
+
+    // MARK: 派生数据
+
+    var bootDisk: DiskVolume? { snapshot?.disks.first(where: { $0.mountPoint == "/" }) ?? snapshot?.disks.first }
+
+    var memoryFraction: Double {
+        guard let m = snapshot?.memory, m.total > 0 else { return 0 }
+        return Double(m.used) / Double(m.total)
+    }
+
+    var diskFraction: Double {
+        guard let d = bootDisk, d.total > 0 else { return 0 }
+        return Double(d.used) / Double(d.total)
+    }
+
+    var memoryIsStrained: Bool {
+        guard let m = snapshot?.memory else { return false }
+        return m.pressure != .normal || m.swapUsed > m.total / 4
+    }
+
+    /// 需要注意的事项，按严重程度排序。
+    var issues: [HealthIssue] {
+        var list: [HealthIssue] = []
+        if let d = bootDisk, d.total > 0 {
+            let free = Double(d.available) / Double(d.total)
+            if free < 0.15 {
+                list.append(HealthIssue(
+                    id: "disk", severity: free < 0.05 ? .critical : .warning,
+                    title: L("启动磁盘只剩 \(Fmt.percent(free))", "Startup disk is \(Fmt.percent(1 - free)) full"),
+                    actionTitle: L("找可清理的文件", "Find Files to Clean"), target: .junk, settingsURL: nil))
+            }
+        }
+        if let m = snapshot?.memory, memoryIsStrained {
+            list.append(HealthIssue(
+                id: "memory", severity: m.pressure == .critical ? .critical : .warning,
+                title: L("内存压力偏高，交换已用 \(Fmt.bytes(m.swapUsed))", "Memory pressure is high, \(Fmt.bytes(m.swapUsed)) swap used"),
+                actionTitle: L("查看占用最多的应用", "See Top Apps"), target: .monitor, settingsURL: nil))
+        }
+        if let b = snapshot?.battery, let h = b.health, h < 0.8 {
+            list.append(HealthIssue(
+                id: "battery", severity: .warning,
+                title: L("电池最大容量降到 \(Fmt.percent(h))", "Battery capacity is down to \(Fmt.percent(h))"),
+                actionTitle: L("查看电池", "View Battery"), target: .monitor, settingsURL: nil))
+        }
+        if let t = snapshot?.thermal, t == .serious || t == .critical {
+            list.append(HealthIssue(
+                id: "thermal", severity: .critical,
+                title: L("机器过热，系统正在降频", "Your Mac is hot and being throttled"),
+                actionTitle: L("查看占用最多的应用", "See Top Apps"), target: .monitor, settingsURL: nil))
+        }
+        if let s = security {
+            if s.sipEnabled == false {
+                list.append(HealthIssue(id: "sip", severity: .critical, title: L("系统完整性保护已关闭", "System Integrity Protection is off"),
+                                        actionTitle: L("了解", "Details"), target: .security, settingsURL: nil))
+            }
+            if s.gatekeeperEnabled == false {
+                list.append(HealthIssue(id: "gatekeeper", severity: .warning, title: L("Gatekeeper 已关闭", "Gatekeeper is off"),
+                                        actionTitle: L("了解", "Details"), target: .security, settingsURL: nil))
+            }
+            if s.fileVaultOn == false {
+                list.append(HealthIssue(id: "filevault", severity: .warning, title: L("FileVault 磁盘加密未开启", "FileVault is off"),
+                                        actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.fileVault))
+            }
+            if s.firewallEnabled == false {
+                list.append(HealthIssue(id: "firewall", severity: .warning, title: L("防火墙未开启", "Firewall is off"),
+                                        actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.firewall))
+            }
+        }
+        let risky = launch.items.filter { !$0.risks.isEmpty }.count
+        if risky > 0 {
+            list.append(HealthIssue(id: "launch", severity: .warning,
+                                    title: L("\(risky) 个启动项有风险", "\(risky) startup items look risky"),
+                                    actionTitle: L("查看", "Review"), target: .launchItems, settingsURL: nil))
+        }
+        if let r = junk.result, r.totalSize > 500 * 1024 * 1024 {
+            list.append(HealthIssue(id: "junk", severity: .info,
+                                    title: L("找到 \(Fmt.bytes(r.totalSize)) 可清理文件", "\(Fmt.bytes(r.totalSize)) of junk found"),
+                                    actionTitle: L("查看并清理", "Review and Clean"), target: .junk, settingsURL: nil))
+        }
+        if security?.fullDiskAccess == false {
+            list.append(HealthIssue(id: "fda", severity: .info,
+                                    title: L("未开启完全磁盘访问权限，部分位置扫不到", "Full Disk Access is off, some places can’t be scanned"),
+                                    actionTitle: L("去开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
+        }
+        let order: [HealthIssue.Severity] = [.critical, .warning, .info]
+        return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
+    }
+
+    var attentionCount: Int { issues.filter { $0.severity != .info }.count }
+
+    // MARK: 动作
+
+    func open(_ issue: HealthIssue) {
+        if let url = issue.settingsURL {
+            NSWorkspace.shared.open(url)
+        } else if let target = issue.target {
+            selection = target
+        }
+    }
+}
+
+/// 系统设置的深链接。
+enum SystemSettings {
+    static let fullDiskAccess = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+    static let firewall = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall")!
+    static let fileVault = URL(string: "x-apple.systempreferences:com.apple.preference.security?FileVault")!
+    static let privacy = URL(string: "x-apple.systempreferences:com.apple.preference.security")!
+    static let loginItems = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
+}

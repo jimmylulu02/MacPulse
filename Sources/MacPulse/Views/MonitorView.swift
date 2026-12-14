@@ -1,0 +1,232 @@
+import SwiftUI
+import Charts
+import AppKit
+import PulseCore
+
+struct MonitorView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if let s = model.snapshot {
+                    HStack(alignment: .top, spacing: 22) {
+                        chartCard(title: "CPU", value: Fmt.percent(s.cpu.total),
+                                  subtitle: L("用户 \(Fmt.percent(s.cpu.user)) · 系统 \(Fmt.percent(s.cpu.system))",
+                                              "User \(Fmt.percent(s.cpu.user)) · System \(Fmt.percent(s.cpu.system))")) {
+                            percentChart(\.cpu, label: "CPU")
+                        }
+                        chartCard(title: L("内存", "Memory"), value: Fmt.percent(model.memoryFraction),
+                                  subtitle: L("已用 \(Fmt.bytes(s.memory.used)) / \(Fmt.bytes(s.memory.total))",
+                                              "\(Fmt.bytes(s.memory.used)) of \(Fmt.bytes(s.memory.total)) used")) {
+                            percentChart(\.memory, label: L("内存", "Memory"))
+                        }
+                    }
+                    HStack(alignment: .top, spacing: 22) {
+                        chartCard(title: L("网络", "Network"),
+                                  value: "↓ \(Fmt.rate(s.network.downloadBytesPerSecond))",
+                                  subtitle: "↑ \(Fmt.rate(s.network.uploadBytesPerSecond))" + (s.network.connectionType.map { " · \($0)" } ?? "")) {
+                            rateChart(\.download, \.upload, labels: (L("下载", "Down"), L("上传", "Up")))
+                        }
+                        chartCard(title: L("磁盘读写", "Disk Activity"),
+                                  value: L("读 \(Fmt.rate(s.diskIO.readBytesPerSecond))", "Read \(Fmt.rate(s.diskIO.readBytesPerSecond))"),
+                                  subtitle: L("写 \(Fmt.rate(s.diskIO.writeBytesPerSecond))", "Write \(Fmt.rate(s.diskIO.writeBytesPerSecond))")) {
+                            rateChart(\.diskRead, \.diskWrite, labels: (L("读取", "Read"), L("写入", "Write")))
+                        }
+                    }
+                    coresSection(s)
+                    detailsSection(s)
+                    processesSection
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 300)
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.vertical, 18)
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Picker(L("排序", "Sort"), selection: Binding(
+                    get: { model.processSort == .cpu ? 0 : 1 },
+                    set: { model.processSort = $0 == 0 ? .cpu : .memory; Task { await model.sampleNow() } })) {
+                    Text(L("按 CPU", "By CPU")).tag(0)
+                    Text(L("按内存", "By Memory")).tag(1)
+                }
+                .pickerStyle(.segmented)
+                .help(L("进程列表的排序方式", "Sort the process list"))
+            }
+        }
+    }
+
+    // MARK: 图表
+
+    private func chartCard<C: View>(title: String, value: String, subtitle: String, @ViewBuilder chart: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Spacer()
+                Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            }
+            Text(subtitle).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            chart().frame(height: 120)
+        }
+        .padding(14)
+        .background(.fill.quinary, in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func percentChart(_ key: KeyPath<HistoryPoint, Double>, label: String) -> some View {
+        Chart(model.history) { p in
+            AreaMark(x: .value(L("时间", "Time"), p.date), y: .value(label, p[keyPath: key] * 100))
+                .foregroundStyle(Color.accentColor.opacity(0.18))
+            LineMark(x: .value(L("时间", "Time"), p.date), y: .value(label, p[keyPath: key] * 100))
+                .foregroundStyle(Color.accentColor)
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
+        }
+        .chartYScale(domain: 0...100)
+        .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
+        .chartXAxis(.hidden)
+        .accessibilityLabel(L("\(label) 最近几分钟的占用", "\(label) usage over the last few minutes"))
+    }
+
+    private func rateChart(_ a: KeyPath<HistoryPoint, Double>, _ b: KeyPath<HistoryPoint, Double>, labels: (String, String)) -> some View {
+        Chart {
+            ForEach(model.history) { p in
+                LineMark(x: .value(L("时间", "Time"), p.date), y: .value("B/s", p[keyPath: a]), series: .value("s", labels.0))
+                    .foregroundStyle(by: .value("s", labels.0))
+                LineMark(x: .value(L("时间", "Time"), p.date), y: .value("B/s", p[keyPath: b]), series: .value("s", labels.1))
+                    .foregroundStyle(by: .value("s", labels.1))
+            }
+        }
+        .chartForegroundStyleScale([labels.0: Color.accentColor, labels.1: Color.orange])
+        .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) { v in AxisGridLine(); AxisValueLabel { Text(Fmt.rate(v.as(Double.self) ?? 0)) } } }
+        .chartXAxis(.hidden)
+        .chartLegend(position: .top, alignment: .trailing)
+    }
+
+    // MARK: 每核
+
+    private func coresSection(_ s: SystemSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            SectionTitle(title: L("每个核心", "Per Core"),
+                         trailing: model.info.map { L("\($0.performanceCores) 性能核 + \($0.efficiencyCores) 能效核", "\($0.performanceCores) performance + \($0.efficiencyCores) efficiency") })
+            Chart(Array(s.cpu.perCore.enumerated()), id: \.offset) { i, v in
+                BarMark(x: .value(L("核心", "Core"), "\(i + 1)"), y: .value(L("占用", "Usage"), v * 100))
+                    .foregroundStyle(Tone.load(v).color.gradient)
+            }
+            .chartYScale(domain: 0...100)
+            .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
+            .frame(height: 110)
+            .padding(14)
+            .background(.fill.quinary, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    // MARK: 详细数据
+
+    private func detailsSection(_ s: SystemSnapshot) -> some View {
+        HStack(alignment: .top, spacing: 22) {
+            VStack(alignment: .leading, spacing: 9) {
+                SectionTitle(title: L("内存明细", "Memory Details"))
+                GroupPanel {
+                    kv(L("应用内存", "App Memory"), Fmt.bytes(s.memory.app))
+                    kv(L("联动内存", "Wired"), Fmt.bytes(s.memory.wired))
+                    kv(L("被压缩", "Compressed"), Fmt.bytes(s.memory.compressed))
+                    kv(L("已缓存文件", "Cached Files"), Fmt.bytes(s.memory.cached))
+                    kv(L("交换", "Swap Used"), "\(Fmt.bytes(s.memory.swapUsed)) / \(Fmt.bytes(s.memory.swapTotal))")
+                    kv(L("内存压力", "Pressure"), s.memory.pressure.label, last: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 9) {
+                SectionTitle(title: s.battery == nil ? L("系统", "System") : L("电池", "Battery"))
+                GroupPanel {
+                    if let b = s.battery {
+                        kv(L("电量", "Charge"), Fmt.percent(b.level) + (b.isCharging ? L("（充电中）", " (charging)") : b.isPluggedIn ? L("（已接电源）", " (plugged in)") : ""))
+                        kv(L("最大容量", "Maximum Capacity"), b.health.map(Fmt.percent) ?? "—")
+                        kv(L("循环次数", "Cycle Count"), b.cycleCount.map(String.init) ?? "—")
+                        kv(L("电池状况", "Condition"), b.condition ?? "—")
+                        kv(L("温度", "Temperature"), b.temperature.map { String(format: "%.1f °C", $0) } ?? "—")
+                        kv(b.isCharging ? L("充满还需", "Time to Full") : L("剩余时间", "Time Remaining"), b.timeRemainingMinutes.map(Fmt.minutes) ?? "—", last: true)
+                    } else {
+                        kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
+                        kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 9) {
+                SectionTitle(title: L("网络与系统", "Network and System"))
+                GroupPanel {
+                    kv(L("网卡", "Interface"), [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—"))
+                    kv(L("本机 IP", "Local IP"), s.network.localIPv4 ?? "—")
+                    kv(L("开机以来收", "Received"), Fmt.bytes(s.network.totalReceived))
+                    kv(L("开机以来发", "Sent"), Fmt.bytes(s.network.totalSent))
+                    kv(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
+                    kv(L("温度状态", "Thermal"), s.thermal.label, last: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func kv(_ k: String, _ v: String, last: Bool = false) -> some View {
+        PanelRow(showDivider: !last) {
+            Text(k).foregroundStyle(.secondary)
+            Spacer()
+            Text(v).monospacedDigit().lineLimit(1)
+        }
+    }
+
+    // MARK: 进程
+
+    private var processesSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            SectionTitle(title: model.processSort == .cpu ? L("CPU 占用最高的进程", "Top Processes by CPU") : L("内存占用最高的进程", "Top Processes by Memory"),
+                         trailing: L("只列出当前用户能读取的进程", "Only processes you can inspect"))
+            GroupPanel {
+                ForEach(Array(model.processes.prefix(15).enumerated()), id: \.element.id) { index, p in
+                    PanelRow(showDivider: index < min(15, model.processes.count) - 1) {
+                        processIcon(p).frame(width: 18, height: 18)
+                        Text(p.name).lineLimit(1)
+                        Spacer()
+                        Text(Fmt.cpu(p.cpuPercent)).monospacedDigit().frame(width: 70, alignment: .trailing)
+                            .foregroundStyle(model.processSort == .cpu ? .primary : .secondary)
+                        Text(Fmt.bytes(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
+                            .foregroundStyle(model.processSort == .memory ? .primary : .secondary)
+                        Menu {
+                            Button(L("退出", "Quit")) { _ = ProcessControl.terminate(pid: p.pid, force: false) }
+                            Button(L("强制退出", "Force Quit")) { _ = ProcessControl.terminate(pid: p.pid, force: true) }
+                            if let path = p.executablePath {
+                                Divider()
+                                Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([URL(fileURLWithPath: path)]) }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 28)
+                        .accessibilityLabel(L("\(p.name) 的操作", "Actions for \(p.name)"))
+                        .disabled(p.user != NSUserName())
+                    }
+                }
+            }
+        }
+    }
+
+    private func processIcon(_ p: ProcessSample) -> some View {
+        let app = NSRunningApplication(processIdentifier: p.pid)
+        return Group {
+            if let icon = app?.icon {
+                Image(nsImage: icon).resizable()
+            } else {
+                Image(systemName: "gearshape").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+extension String {
+    func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
+}
