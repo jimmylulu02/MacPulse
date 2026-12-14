@@ -10,6 +10,7 @@ struct MainView: View {
             List(selection: $model.selection) {
                 sidebarItem(.overview)
                 sidebarItem(.monitor)
+                sidebarItem(.speedTest)
                 Section(L("清理", "Clean Up")) {
                     sidebarItem(.junk, badge: model.junk.result.map { Fmt.bytes($0.totalSize) })
                     sidebarItem(.largeFiles)
@@ -59,6 +60,7 @@ struct MainView: View {
         switch section {
         case .overview: OverviewView()
         case .monitor: MonitorView()
+        case .speedTest: SpeedTestView()
         case .junk: JunkView()
         case .largeFiles: LargeFilesView()
         case .spaceLens: SpaceLensView()

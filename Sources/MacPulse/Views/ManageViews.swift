@@ -217,7 +217,7 @@ struct LaunchItemsView: View {
             }
         }
         .task { if !launch.loaded { await launch.scan() } }
-        .confirmationDialog(L("移除启动项「\(pendingRemove?.label ?? "")」？", "Remove “\(pendingRemove?.label ?? "")”?"),
+        .confirmationDialog(removeTitle,
                             isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } })) {
             Button(L("停止并移除", "Stop and Remove"), role: .destructive) {
                 if let item = pendingRemove { Task { await launch.remove(item) } }
@@ -225,25 +225,36 @@ struct LaunchItemsView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { pendingRemove = nil }
         } message: {
-            Text(L("会先停止这个后台程序，再把它的配置文件移到废纸篓。放回原处并重新登录即可恢复。",
-                   "The background program stops and its file moves to the Trash. Put it back and log in again to restore it."))
+            Text(removeMessage)
         }
     }
 
+    private var removeTitle: String {
+        guard let item = pendingRemove else { return "" }
+        let name = launch.owner(of: item).name
+        return L("移除「\(name)」的这个启动项？", "Remove this startup item of “\(name)”?")
+    }
+
+    private var removeMessage: String {
+        guard let item = pendingRemove else { return "" }
+        return L("会先停止这个后台程序（\(item.label)），再把它的配置文件移到废纸篓。放回原处并重新登录即可恢复。",
+                 "The background program (\(item.label)) stops and its file moves to the Trash. Put it back and log in again to restore it.")
+    }
+
     private func row(_ item: LaunchItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: item.risks.isEmpty ? "gearshape" : Tone.warning.symbol)
-                .foregroundStyle(item.risks.isEmpty ? Color.secondary : Color.orange)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.label).lineLimit(1)
-                Text(item.programPath ?? L("（没有写明程序）", "(no program specified)"))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        let owner = launch.owner(of: item)
+        let details = [owner.component,
+                       item.runAtLoad ? L("登录时运行", "Runs at login") : nil,
+                       item.keepAlive ? L("常驻", "Keep-alive") : nil].compactMap { $0 }
+        return HStack(alignment: .center, spacing: 10) {
+            ownerIcon(owner, risky: !item.risks.isEmpty)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(owner.name).fontWeight(.medium).lineLimit(1)
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
                 HStack(spacing: 8) {
                     Text(signatureText(item.signature)).font(.caption).foregroundStyle(.secondary)
-                    if item.runAtLoad { Text(L("开机运行", "Runs at load")).font(.caption).foregroundStyle(.secondary) }
-                    if item.keepAlive { Text(L("常驻", "Keep-alive")).font(.caption).foregroundStyle(.secondary) }
                     ForEach(item.risks, id: \.self) { risk in
                         Text(riskText(risk)).font(.caption.weight(.medium)).foregroundStyle(.orange)
                     }
@@ -251,6 +262,8 @@ struct LaunchItemsView: View {
             }
             Spacer()
             Menu {
+                Text(item.label)
+                Divider()
                 Button(L("在访达中显示配置文件", "Show File in Finder")) { Finder.reveal([item.plistURL]) }
                 if let p = item.programPath, item.programExists {
                     Button(L("在访达中显示程序", "Show Program in Finder")) { Finder.reveal([URL(fileURLWithPath: p)]) }
@@ -263,9 +276,35 @@ struct LaunchItemsView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 28)
-                .accessibilityLabel(L("\(item.label) 的操作", "Actions for \(item.label)"))
+                .accessibilityLabel(L("\(owner.name) 的操作", "Actions for \(owner.name)"))
         }
         .padding(.vertical, 3)
+        .help("\(item.label)\n\(item.programPath ?? L("（没有写明程序）", "(no program specified)"))")
+    }
+
+    /// 应用图标；没有应用时用符号。有风险时右下角加一个橙色提示。
+    private func ownerIcon(_ owner: LaunchItemOwner, risky: Bool) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let url = owner.appURL {
+                Image(nsImage: launch.icon(for: url)).resizable().interpolation(.high)
+            } else {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(.fill.tertiary)
+                    .overlay {
+                        Image(systemName: owner.kind == .tool ? "terminal" : "gearshape.2")
+                            .font(.system(size: 15)).foregroundStyle(.secondary)
+                    }
+                    .padding(2)
+            }
+            if risky {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white, .orange)
+                    .offset(x: 3, y: 3)
+            }
+        }
+        .frame(width: 32, height: 32)
+        .accessibilityHidden(true)
     }
 
     private func signatureText(_ s: CodeSignature) -> String {

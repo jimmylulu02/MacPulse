@@ -12,6 +12,50 @@ struct MenuBarPanel: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        Group {
+            switch model.panelPage {
+            case .status: statusPage
+            case .ai: subpage(L("AI 额度", "AI Quota")) { AIQuotaList() }
+            case .speed: subpage(L("网速测试", "Speed Test")) {
+                SpeedTestCompact {
+                    showMain()
+                    model.selection = .speedTest
+                }
+            }
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+        .onAppear {
+            model.panelVisible = true
+            Task { await model.sampleNow() }
+        }
+        .onDisappear {
+            model.panelVisible = false
+            model.panelPage = .status
+        }
+    }
+
+    /// 面板里的子页：左上角返回。
+    private func subpage<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    model.panelPage = .status
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(L("返回", "Back"))
+                Text(title).font(.headline)
+                Spacer()
+            }
+            Divider().padding(.vertical, 8)
+            content()
+        }
+    }
+
+    private var statusPage: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider().padding(.vertical, 8)
@@ -39,6 +83,13 @@ struct MenuBarPanel: View {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
             HStack(spacing: 8) {
+                toolButton(L("AI 额度", "AI Quota"), symbol: "sparkles") { model.panelPage = .ai }
+                toolButton(model.speed.running ? L("测速中…", "Testing…") : L("网速测试", "Speed Test"), symbol: "speedometer") {
+                    model.panelPage = .speed
+                }
+            }
+            .padding(.top, 12)
+            HStack(spacing: 8) {
                 Button {
                     showMain()
                     model.selection = .overview
@@ -57,15 +108,16 @@ struct MenuBarPanel: View {
                 .buttonStyle(.glass)
             }
             .controlSize(.large)
-            .padding(.top, 12)
+            .padding(.top, 8)
         }
-        .padding(14)
-        .frame(width: 320)
-        .onAppear {
-            model.panelVisible = true
-            Task { await model.sampleNow() }
+    }
+
+    private func toolButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol).frame(maxWidth: .infinity)
         }
-        .onDisappear { model.panelVisible = false }
+        .buttonStyle(.glass)
+        .controlSize(.regular)
     }
 
     private var header: some View {

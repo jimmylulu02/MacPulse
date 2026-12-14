@@ -104,7 +104,7 @@ struct AppCommands: Commands {
                     openWindow(id: "main")
                     model.selection = section
                 }
-                .keyboardShortcut(KeyEquivalent(section.shortcut), modifiers: .command)
+                .keyboardShortcut(section.shortcut)
             }
             Divider()
         }

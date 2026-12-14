@@ -1,11 +1,12 @@
 import Foundation
 import Observation
 import AppKit
+import SwiftUI
 import PulseCore
 
 /// 侧边栏的各个功能页。
 enum AppSection: String, CaseIterable, Identifiable, Hashable {
-    case overview, monitor, junk, largeFiles, spaceLens, uninstaller, launchItems, security, maintenance
+    case overview, monitor, speedTest, junk, largeFiles, spaceLens, uninstaller, launchItems, security, maintenance
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: return L("概览", "Overview")
         case .monitor: return L("实时监控", "Monitor")
+        case .speedTest: return L("网速测试", "Speed Test")
         case .junk: return L("系统垃圾", "System Junk")
         case .largeFiles: return L("大文件", "Large Files")
         case .spaceLens: return L("空间透镜", "Space Lens")
@@ -27,6 +29,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: return "gauge.with.dots.needle.50percent"
         case .monitor: return "waveform.path.ecg"
+        case .speedTest: return "speedometer"
         case .junk: return "trash"
         case .largeFiles: return "doc.text.magnifyingglass"
         case .spaceLens: return "chart.pie"
@@ -37,9 +40,11 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// 菜单「显示」里的快捷键 ⌘1…⌘9。
-    var shortcut: Character {
-        Character(String((AppSection.allCases.firstIndex(of: self) ?? 0) + 1))
+    /// 菜单「显示」里的快捷键 ⌘1…⌘9；第十个起没有快捷键。
+    var shortcut: KeyboardShortcut? {
+        let index = (AppSection.allCases.firstIndex(of: self) ?? 0) + 1
+        guard index <= 9, let digit = String(index).first else { return nil }
+        return KeyboardShortcut(KeyEquivalent(digit), modifiers: .command)
     }
 }
 
@@ -123,7 +128,13 @@ final class AppModel {
     let apps = UninstallerModel()
     let launch = LaunchItemsModel()
     let maintenance = MaintenanceModel()
+    let ai = AIQuotaModel()
+    let speed = SpeedTestModel()
     let ui = UIState()
+
+    /// 菜单栏面板当前显示哪一页；面板关上时回到状态页。
+    enum PanelPage { case status, ai, speed }
+    var panelPage: PanelPage = .status
 
     /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
     var mainWindowVisible = false

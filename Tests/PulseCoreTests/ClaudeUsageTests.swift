@@ -1,0 +1,36 @@
+import Foundation
+import Testing
+@testable import PulseCore
+
+@Test func claudeUsageIsParsed() throws {
+    let json = Data("""
+    {"five_hour":{"utilization":23.5,"resets_at":"2026-12-14T09:00:00.123456+00:00"},
+     "seven_day":{"utilization":41,"resets_at":"2026-12-19T00:00:00+00:00"},
+     "seven_day_opus":null,"extra_usage":{"is_enabled":false}}
+    """.utf8)
+    let now = try #require(ClaudeUsage.parseDate("2026-12-14T08:00:00Z"))
+    let q = try #require(ClaudeUsage.parse(json: json, now: now, plan: "max"))
+    #expect(q.provider == .claude && q.plan == "max")
+    #expect(q.windows.map(\.kind) == [.fiveHour, .weekly])
+    #expect(abs(q.windows[0].remainingFraction - 0.765) < 0.0001)
+    #expect(abs(q.windows[1].remainingFraction - 0.59) < 0.0001)
+    #expect(q.windows[1].resetsAt == ClaudeUsage.parseDate("2026-12-19T00:00:00Z"))
+    // 5 小时窗口已经重置
+    let later = try #require(ClaudeUsage.parseDate("2026-12-14T10:00:00Z"))
+    let r = try #require(ClaudeUsage.parse(json: json, now: later, plan: nil))
+    #expect(r.windows[0].remainingFraction == 1 && r.windows[0].resetsAt == nil)
+    // 窗口缺失、格式不对
+    #expect(ClaudeUsage.parse(json: Data("{\"five_hour\":null}".utf8), now: now, plan: nil) == nil)
+    #expect(ClaudeUsage.parse(json: Data("not json".utf8), now: now, plan: nil) == nil)
+}
+
+@Test func claudeCredentialsAreParsedWithoutKeepingExtraFields() throws {
+    let data = Data("""
+    {"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":1797300000000,"scopes":["user:inference"],"subscriptionType":"max"}}
+    """.utf8)
+    let c = try #require(ClaudeUsage.parseCredentials(data))
+    #expect(c.accessToken == "tok" && c.plan == "max")
+    #expect(c.expiresAt == Date(timeIntervalSince1970: 1_797_300_000))
+    #expect(ClaudeUsage.parseCredentials(Data("{\"claudeAiOauth\":{\"accessToken\":\"\"}}".utf8)) == nil)
+    #expect(ClaudeUsage.parseCredentials(Data("{}".utf8)) == nil)
+}

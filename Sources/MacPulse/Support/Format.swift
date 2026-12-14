@@ -83,6 +83,31 @@ enum Fmt {
         return f.string(from: date)
     }
 
+    /// 网速：bit/s → "646 Mbps" / "1.25 Gbps"。
+    static func bitrate(_ bitsPerSecond: Double) -> String {
+        let mbps = bitsPerSecond / 1_000_000
+        if mbps >= 1000 { return String(format: "%.2f Gbps", mbps / 1000) }
+        if mbps >= 100 { return String(format: "%.0f Mbps", mbps) }
+        return String(format: "%.1f Mbps", mbps)
+    }
+
+    /// 额度重置时间：一天内说「x 小时 y 分后」，更远说星期几和时间。
+    static func resetText(_ date: Date?, now: Date = Date()) -> String? {
+        guard let date else { return nil }
+        let seconds = date.timeIntervalSince(now)
+        if seconds < 60 { return L("即将重置", "Resets soon") }
+        if seconds < 24 * 3600 {
+            let total = Int(seconds / 60)
+            let h = total / 60, m = total % 60
+            if h == 0 { return L("\(m) 分钟后重置", "Resets in \(m) min") }
+            return L("\(h) 小时 \(m) 分后重置", "Resets in \(h) h \(m) min")
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: PulseLanguage.isChinese ? "zh_CN" : "en_US")
+        f.setLocalizedDateFormatFromTemplate("EEEMMMdjmm")
+        return L("\(f.string(from: date)) 重置", "Resets \(f.string(from: date))")
+    }
+
     /// 家目录换成 ~，便于阅读。
     static func path(_ url: URL) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path

@@ -575,16 +575,44 @@ final class UninstallerModel {
 @Observable
 final class LaunchItemsModel {
     var items: [LaunchItem] = []
+    /// 每个启动项属于哪个应用（按 item.id）。
+    var owners: [String: LaunchItemOwner] = [:]
     var loading = false
     var loaded = false
     var errorMessage: String?
+    private var icons: [String: NSImage] = [:]
 
     func scan() async {
         guard !loading else { return }
         loading = true
-        items = await Task.detached(priority: .userInitiated) { await LaunchItemScanner.scan() }.value
+        let (found, resolved) = await Task.detached(priority: .userInitiated) { () -> ([LaunchItem], [String: LaunchItemOwner]) in
+            let list = await LaunchItemScanner.scan()
+            var map: [String: LaunchItemOwner] = [:]
+            for item in list { map[item.id] = LaunchItemOwnerResolver.resolve(item) }
+            return (list, map)
+        }.value
+        owners = resolved
+        // 同一类里按应用名排，同一个应用的几项挨在一起
+        items = found.sorted { a, b in
+            let na = resolved[a.id]?.name ?? a.label, nb = resolved[b.id]?.name ?? b.label
+            let byName = na.localizedStandardCompare(nb)
+            return byName == .orderedSame ? a.label < b.label : byName == .orderedAscending
+        }
         loading = false
         loaded = true
+    }
+
+    func owner(of item: LaunchItem) -> LaunchItemOwner {
+        owners[item.id] ?? LaunchItemOwner(name: LaunchItemOwnerResolver.readableName(LaunchItemOwnerResolver.cleanLabel(item.label)),
+                                           component: nil, appURL: nil, kind: .unknown)
+    }
+
+    /// 应用图标（系统有缓存，这里再按路径记一份，避免每次重画都去取）。
+    func icon(for url: URL) -> NSImage {
+        if let cached = icons[url.path] { return cached }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        icons[url.path] = image
+        return image
     }
 
     private var removing: Set<String> = []
