@@ -245,6 +245,20 @@ enum LaunchItemOwnerResolver {
                                                   kind: original.kind, verified: original.verified)
             }
         }
+        // 最后再查一遍：还有读起来一样的行，小字直接写 plist 的完整路径（路径一定不同）
+        var final: [Shown: [LaunchItem]] = [:]
+        seen = []
+        for item in items where seen.insert(item.id).inserted {
+            guard let o = result[item.id] else { continue }
+            final[Shown(scope: item.scope, text: o.fullName), default: []].append(item)
+        }
+        for clash in final.values where clash.count > 1 {
+            for item in clash {
+                guard let o = result[item.id] else { continue }
+                result[item.id] = LaunchItemOwner(name: o.name, component: item.plistURL.path, appURL: o.appURL,
+                                                  kind: o.kind, verified: o.verified)
+            }
+        }
         return result
     }
 

@@ -86,10 +86,10 @@ public struct AIQuotaReader: Sendable {
     static func checkAgy(at path: String, requirement: String = googleAgyRequirement)
         -> (check: AgyCheck, resolvedPath: String?) {
         // 只接受以 / 开头的完整路径
-        guard path.hasPrefix("/"), !path.hasSuffix("/"), let slash = path.lastIndex(of: "/") else { return (.notFound, nil) }
-        let name = String(path[path.index(after: slash)...])
+        guard path.utf8.first == UInt8(ascii: "/"), path.utf8.last != UInt8(ascii: "/") else { return (.notFound, nil) }
+        let name = lastComponent(of: path)
         let directory = parentDirectory(of: path)
-        guard name != ".", name != "..", let pointer = realpath(directory, nil) else { return (.notFound, nil) }
+        guard !name.isEmpty, name != ".", name != "..", let pointer = realpath(directory, nil) else { return (.notFound, nil) }
         let realDirectory = String(cString: pointer)
         free(pointer)
         let resolved = realDirectory == "/" ? "/" + name : realDirectory + "/" + name
@@ -103,7 +103,9 @@ public struct AIQuotaReader: Sendable {
               !aclAllowsAny(at: resolved, of: fileChangePermissions),
               directoryChainIsSafe(from: directory, allowSymlinks: true),
               directoryChainIsSafe(from: realDirectory, allowSymlinks: false),
-              launchPathIsSafe(for: resolved, name: name, realDirectory: realDirectory) else {
+              launchPathIsSafe(for: resolved, name: name, realDirectory: realDirectory),
+              // 权限位和 ACL 是分开读的：再读一次，确认这期间权限没被改过
+              metadataUnchanged(resolved, since: info) else {
             return (.unsafePermissions, resolved)
         }
         return (signatureSatisfies(path: resolved, requirement: requirement) ? .trusted : .badSignature, resolved)
@@ -120,21 +122,39 @@ public struct AIQuotaReader: Sendable {
     /// 真正启动的那个路径也要检查：各层安全，并且指向同一个目录。
     private static func launchPathIsSafe(for resolved: String, name: String, realDirectory: String) -> Bool {
         let launchPath = (resolved as NSString).standardizingPath
-        guard launchPath != resolved else { return true }
+        // 按字节比较：String 的 == 会把写法不同但「看起来一样」的 Unicode 当成相等
+        guard !launchPath.utf8.elementsEqual(resolved.utf8) else { return true }
         let launchDirectory = parentDirectory(of: launchPath)
-        guard launchPath.hasPrefix("/"), launchPath.hasSuffix("/" + name),
+        guard launchPath.utf8.first == UInt8(ascii: "/"), lastComponent(of: launchPath).utf8.elementsEqual(name.utf8),
               let pointer = realpath(launchDirectory, nil) else { return false }
         defer { free(pointer) }
-        return String(cString: pointer) == realDirectory && directoryChainIsSafe(from: launchDirectory, allowSymlinks: true)
+        return String(cString: pointer).utf8.elementsEqual(realDirectory.utf8)
+            && directoryChainIsSafe(from: launchDirectory, allowSymlinks: true)
     }
 
     /// 路径的上一层（只按文字截，不解析链接）。"/a" 的上一层是 "/"。
-    private static func parentDirectory(of path: String) -> String {
-        var trimmed = Substring(path)
-        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
-        guard let slash = trimmed.lastIndex(of: "/") else { return "." }
-        let parent = trimmed[..<slash]
-        return parent.isEmpty ? "/" : String(parent)
+    /// 按 UTF-8 字节里的 "/" 切，不按 Swift 的字符切：Swift 会把 "/" 和紧跟着的组合符号（例如 U+0301）
+    /// 算成一个字符，按字符找 "/" 会把那一层目录漏掉、不检查。
+    static func parentDirectory(of path: String) -> String {
+        var bytes = Array(path.utf8)
+        let slash = UInt8(ascii: "/")
+        while bytes.count > 1, bytes.last == slash { bytes.removeLast() }
+        guard let index = bytes.lastIndex(of: slash) else { return "." }
+        return index == 0 ? "/" : String(decoding: bytes[..<index], as: UTF8.self)
+    }
+
+    /// 路径的最后一段，同样按字节里的 "/" 切。
+    static func lastComponent(of path: String) -> String {
+        let bytes = Array(path.utf8)
+        guard let index = bytes.lastIndex(of: UInt8(ascii: "/")) else { return path }
+        return String(decoding: bytes[(index + 1)...], as: UTF8.self)
+    }
+
+    /// 和先前读到的比，类型、权限位、所有者、文件本身都没变。
+    static func metadataUnchanged(_ path: String, since before: stat) -> Bool {
+        var after = stat()
+        return lstat(path, &after) == 0 && after.st_mode == before.st_mode && after.st_uid == before.st_uid
+            && after.st_ino == before.st_ino && after.st_dev == before.st_dev
     }
 
     /// 从 directory 一直到 /，每一层都只有自己或 root 能动。
@@ -155,9 +175,11 @@ public struct AIQuotaReader: Sendable {
             }
             if aclAllowsAny(at: current, of: directoryChangePermissions) { return false }
             if !volumeHonoursOwnership(current) { return false }
-            if current == "/" { return true }
+            // 权限位和 ACL 是分开读的：再读一次，确认这期间没被改过
+            if !metadataUnchanged(current, since: info) { return false }
+            if current.utf8.elementsEqual("/".utf8) { return true }
             let parent = parentDirectory(of: current)
-            guard parent.count < current.count else { return false }
+            guard parent.utf8.count < current.utf8.count else { return false }
             current = parent
         }
     }

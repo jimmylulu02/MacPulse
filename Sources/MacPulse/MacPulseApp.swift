@@ -53,12 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = AppModel.shared
             guard model.speed.running || !model.ai.loading.isEmpty else { return .terminateNow }
             model.ai.cancelAll()
+            let reply = QuitReply { NSApp.reply(toApplicationShouldTerminate: true) }
             Task { @MainActor in
                 async let speed: Void = model.speed.stopAndWait(timeout: .seconds(3))
                 async let quota = model.ai.waitUntilIdle(timeout: .seconds(3))
                 _ = await (speed, quota)
-                NSApp.reply(toApplicationShouldTerminate: true)
+                reply.fire()
             }
+            // 保险：退出如果是在主队列的回调里发起的，等待退出期间主队列排不上，上面的任务就不会跑。
+            // 所以 3.5 秒后直接从主线程的 run loop（包括等待退出时用的模式）回复。
+            QuitReply.fireFromRunLoop(reply, after: 3.5)
             return .terminateLater
         }
     }
@@ -136,6 +140,37 @@ struct AppCommands: Commands {
         CommandGroup(after: .windowArrangement) {
             Button(L("主窗口", "Main Window")) { openWindow(id: "main") }
                 .keyboardShortcut("0", modifiers: .command)
+        }
+    }
+}
+
+/// 退出时的回复只发一次：正常路径（测速和查询收好尾）和保险路径（时间到）谁先到算谁。
+final class QuitReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent = false
+    private let send: () -> Void
+
+    init(send: @escaping () -> Void) { self.send = send }
+
+    /// 第一次调用时发出回复并返回 true，之后的调用什么都不做。
+    @discardableResult
+    func fire() -> Bool {
+        let first = lock.withLock { () -> Bool in
+            defer { sent = true }
+            return !sent
+        }
+        if first { send() }
+        return first
+    }
+
+    var hasFired: Bool { lock.withLock { sent } }
+
+    /// 过 delay 秒后在主线程的 run loop 里调用 fire()。不经过主队列，所以即使主队列正被占着
+    /// （例如退出是在主队列的回调里发起的、AppKit 正在等回复），也能按时执行。
+    static func fireFromRunLoop(_ reply: QuitReply, after delay: TimeInterval) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
+            RunLoop.main.perform(inModes: [.common, .modalPanel, .default]) { reply.fire() }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 }

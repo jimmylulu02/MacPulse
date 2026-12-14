@@ -216,7 +216,7 @@ final class SpeedTestModel {
     }
 
     func start() {
-        guard !running else { return }
+        guard !running, !shuttingDown else { return }
         running = true
         startedAt = Date()
         errorMessage = nil
@@ -234,8 +234,13 @@ final class SpeedTestModel {
         task?.cancel()
     }
 
+    /// 开始退出后为 true，之后点「开始测速」不再起作用。
+    @ObservationIgnored private(set) var shuttingDown = false
+
     /// 退出时用：取消测速并等它收尾，但最多等 timeout，不会一直卡住。
     func stopAndWait(timeout: Duration) async {
+        // 开始退出后不再开始新的测速
+        shuttingDown = true
         guard let task else { return }
         task.cancel()
         // 两个任务赛跑：测速收尾完成或时间到，哪个先到就不再等
