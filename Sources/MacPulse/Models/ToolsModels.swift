@@ -76,6 +76,26 @@ final class AIQuotaModel {
         }
     }
 
+    /// 退出时用：取消所有正在进行的查询（agy 命令会跟着结束）。
+    func cancelAll() {
+        for task in tasks.values { task.cancel() }
+    }
+
+    /// 等所有查询结束，但最多等 timeout。返回 true 表示都结束了。
+    @discardableResult
+    func waitUntilIdle(timeout: Duration) async -> Bool {
+        guard !tasks.isEmpty else { return true }
+        // 两个任务赛跑：先到的那个决定结果，另一个的结果被忽略
+        let (stream, done) = AsyncStream<Bool>.makeStream()
+        Task { await self.waitUntilIdle(); done.yield(true) }
+        let timer = Task { try? await Task.sleep(for: timeout); done.yield(false) }
+        var finished = false
+        for await value in stream { finished = value; break }
+        timer.cancel()
+        done.finish()
+        return finished
+    }
+
     /// 测试和截图用：直接放入结果，不去查询。
     func setResults(_ values: [AIProvider: Result<AIQuota, AIQuotaError>], at date: Date) {
         results = values
@@ -158,6 +178,8 @@ final class SpeedTestModel {
     /// true：只走 Wi-Fi 测（插着网线时系统默认会走有线）。
     var onlyWiFi = false
     private var task: Task<Void, Never>?
+    /// 读 Wi-Fi 的请求编号：只用最新一次请求的结果。
+    @ObservationIgnored private var wifiRequest = 0
 
     /// 真正测速、读 Wi-Fi 的函数。测试里换成假的，不会真的去测。
     typealias Runner = @Sendable (_ maxSeconds: Int, _ interface: String?) async -> Result<SpeedTestResult, SpeedTestError>
@@ -207,6 +229,19 @@ final class SpeedTestModel {
         task?.cancel()
     }
 
+    /// 退出时用：取消测速并等它收尾，但最多等 timeout，不会一直卡住。
+    func stopAndWait(timeout: Duration) async {
+        guard let task else { return }
+        task.cancel()
+        // 两个任务赛跑：测速收尾完成或时间到，哪个先到就不再等
+        let (stream, done) = AsyncStream<Void>.makeStream()
+        Task { await task.value; done.yield() }
+        let timer = Task { try? await Task.sleep(for: timeout); done.yield() }
+        for await _ in stream { break }
+        timer.cancel()
+        done.finish()
+    }
+
     private func finish(_ result: Result<SpeedTestResult, SpeedTestError>) {
         running = false
         startedAt = nil
@@ -229,9 +264,14 @@ final class SpeedTestModel {
         Task { await refreshWiFi() }
     }
 
+    /// 菜单栏和主窗口都会调用：较早发出、较晚回来的读数不能盖掉较新的读数。
     func refreshWiFi() async {
+        wifiRequest += 1
+        let request = wifiRequest
         let reader = wifiReader
-        wifi = await Task.detached(priority: .utility) { reader() }.value
+        let status = await Task.detached(priority: .utility) { reader() }.value
+        guard request == wifiRequest else { return }
+        wifi = status
         wifiLoaded = true
     }
 
