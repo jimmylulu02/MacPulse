@@ -58,3 +58,14 @@ func liveQuotaReaders() async throws {
     #expect(!SpeedTest.isValidInterfaceName("-v"))
     #expect(!SpeedTest.isValidInterfaceName("en0 -C"))
 }
+
+@Test func speedTestErrorsAreExplained() throws {
+    // 这台 Mac 绑定 Wi-Fi 测速时真实拿到的输出（NSURLErrorServerCertificateUntrusted）
+    let json = Data(#"{"cli_options":["-c","-M","5","-I","en0"],"error_code":-1202,"error_domain":"NSURLErrorDomain"}"#.utf8)
+    #expect(SpeedTest.parse(json: json, date: Date()) == nil)
+    let code = try #require(SpeedTest.errorCode(json: json))
+    #expect(code == -1202)
+    #expect(SpeedTest.failureMessage(errorCode: code).contains(tr("证书不受信任", "untrusted certificate")))
+    #expect(SpeedTest.failureMessage(errorCode: -1009) == tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now"))
+    #expect(SpeedTest.failureMessage(errorCode: -42).contains("-42"))
+}

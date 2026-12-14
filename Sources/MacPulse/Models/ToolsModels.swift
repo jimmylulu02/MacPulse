@@ -100,6 +100,14 @@ final class SpeedTestModel {
            let saved = try? JSONDecoder().decode([Record].self, from: data) {
             history = saved
         }
+        // 重新打开后先显示上一次的结果
+        latest = history.first.map(Self.result(from:))
+    }
+
+    static func result(from r: Record) -> SpeedTestResult {
+        SpeedTestResult(downloadBitsPerSecond: r.download, uploadBitsPerSecond: r.upload, responsivenessRPM: r.rpm,
+                        idleLatencyMilliseconds: r.latency, interfaceName: r.interface,
+                        connection: ConnectionKind(rawValue: r.connection) ?? .other, date: r.date)
     }
 
     func start() {
@@ -149,6 +157,7 @@ final class SpeedTestModel {
 
     func clearHistory() {
         history = []
+        if !running { latest = nil }
         UserDefaults.standard.removeObject(forKey: Self.historyKey)
     }
 

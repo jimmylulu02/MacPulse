@@ -48,6 +48,29 @@ public enum SpeedTest {
         )
     }
 
+    /// networkQuality 出错时 JSON 里带 error_code（NSURLError 的代码）。
+    static func errorCode(json: Data) -> Int? {
+        guard let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return nil }
+        return number(object["error_code"]).map { Int($0) }
+    }
+
+    /// 把常见的出错代码说成人话。
+    static func failureMessage(errorCode code: Int) -> String {
+        switch code {
+        case -1206 ... -1200:
+            return tr("这个网络拦下了测速连接（证书不受信任）。可能要先在浏览器里登录这个网络，或者这个网络不允许这类连接。",
+                      "This network blocked the test connection (untrusted certificate). You may need to sign in to the network in a browser first, or the network doesn’t allow this kind of connection.")
+        case -1009, -1018, -1020:
+            return tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now")
+        case -1001:
+            return tr("测速服务器没有回应，请稍后再试", "The test server didn’t respond. Try again later.")
+        case -1003, -1004, -1005:
+            return tr("连不上苹果的测速服务器，请检查网络连接", "Couldn’t reach Apple’s test servers. Check your network connection.")
+        default:
+            return tr("测速失败（代码 \(code)），请检查网络连接", "The speed test failed (code \(code)). Check your network connection.")
+        }
+    }
+
     private static func number(_ value: Any?) -> Double? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return number.doubleValue
@@ -88,8 +111,10 @@ public enum SpeedTest {
                 return .failure(.failed(tr("测速超时", "The speed test timed out")))
             }
             guard !cancellation.isCancelled else { return .failure(.cancelled) }
-            guard process.terminationReason == .exit, process.terminationStatus == 0,
-                  var result = parse(json: data, date: Date()) else { return .failure(failure) }
+            guard process.terminationReason == .exit, process.terminationStatus == 0 else { return .failure(failure) }
+            guard var result = parse(json: data, date: Date()) else {
+                return .failure(errorCode(json: data).map { .failed(failureMessage(errorCode: $0)) } ?? failure)
+            }
             if result.connection == .other, let name = result.interfaceName, name == WiFiInfo.current()?.interfaceName {
                 result.connection = .wifi
             }
