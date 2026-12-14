@@ -124,6 +124,7 @@ struct SpeedTestCompact: View {
                 .buttonStyle(.glass)
             }
             .controlSize(.large)
+            .buttonBorderShape(MenuBarPanel.buttonShape)
         }
     }
 }

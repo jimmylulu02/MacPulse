@@ -55,20 +55,48 @@ struct MenuBarPanel: View {
         }
     }
 
+    /// 面板里按钮的圆角。
+    static let buttonShape = ButtonBorderShape.roundedRectangle(radius: 12)
+
     private var statusPage: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider().padding(.vertical, 8)
+            // 顶部：智能扫描、AI 额度
+            HStack(spacing: 8) {
+                Button {
+                    showMain()
+                    model.selection = .overview
+                    model.runSmartScan()
+                } label: {
+                    Label(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"),
+                          systemImage: "sparkle.magnifyingglass")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.smartScan == .running)
+                Button {
+                    model.panelPage = .ai
+                } label: {
+                    Label(L("AI 额度", "AI Quota"), systemImage: "sparkles").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
+            .controlSize(.large)
+            .buttonBorderShape(Self.buttonShape)
+            .padding(.top, 10)
+            Divider().padding(.vertical, 10)
             if let s = model.snapshot {
-                meter(L("CPU", "CPU"), s.cpu.total)
-                meter(L("内存", "Memory"), model.memoryFraction, tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1))
-                meter(L("磁盘", "Disk"), model.diskFraction, tone: Tone.load(model.diskFraction, warn: 0.85, critical: 0.95))
-                if let b = s.battery {
-                    meter(L("电池", "Battery"), b.level, tone: b.level < 0.1 ? .critical : b.level < 0.2 ? .warning : .ok)
+                // Grid：标签列按最长的标签自动定宽，英文的 Memory、Battery 不会被截断
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 0) {
+                    meter(L("CPU", "CPU"), s.cpu.total)
+                    meter(L("内存", "Memory"), model.memoryFraction, tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1))
+                    meter(L("磁盘", "Disk"), model.diskFraction, tone: Tone.load(model.diskFraction, warn: 0.85, critical: 0.95))
+                    if let b = s.battery {
+                        meter(L("电池", "Battery"), b.level, tone: b.level < 0.1 ? .critical : b.level < 0.2 ? .warning : .ok)
+                    }
                 }
                 Divider().padding(.vertical, 8)
-                pair(L("网络", "Network") + (s.network.connectionType.map { " · \($0)" } ?? ""),
-                     "↓ \(Fmt.rate(s.network.downloadBytesPerSecond))   ↑ \(Fmt.rate(s.network.uploadBytesPerSecond))")
+                network(s.network)
                 if let g = s.gpu.utilization { pair("GPU", Fmt.percent(g)) }
                 pair(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
                 Divider().padding(.vertical, 8)
@@ -82,42 +110,49 @@ struct MenuBarPanel: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
-            HStack(spacing: 8) {
-                toolButton(L("AI 额度", "AI Quota"), symbol: "sparkles") { model.panelPage = .ai }
-                toolButton(model.speed.running ? L("测速中…", "Testing…") : L("网速测试", "Speed Test"), symbol: "speedometer") {
-                    model.panelPage = .speed
-                }
+            // 底部：横跨整个面板的「打开主窗口」
+            Button {
+                showMain()
+            } label: {
+                Text(L("打开主窗口", "Open MacPulse")).frame(maxWidth: .infinity)
             }
-            .padding(.top, 12)
-            HStack(spacing: 8) {
-                Button {
-                    showMain()
-                    model.selection = .overview
-                    model.runSmartScan()
-                } label: {
-                    Text(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(model.smartScan == .running)
-                Button {
-                    showMain()
-                } label: {
-                    Text(L("打开主窗口", "Open MacPulse")).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-            }
+            .buttonStyle(.glass)
             .controlSize(.large)
-            .padding(.top, 8)
+            .buttonBorderShape(Self.buttonShape)
+            .padding(.top, 12)
         }
     }
 
-    private func toolButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol).frame(maxWidth: .infinity)
+    /// 网络：实时速率，旁边一个小的「测速」按钮；测过的话下面显示上次结果。
+    private func network(_ n: NetworkUsage) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(L("网络", "Network") + (n.connectionType.map { " · \($0)" } ?? ""))
+                    .foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    model.panelPage = .speed
+                } label: {
+                    Label(model.speed.running ? L("测速中…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
+                        .font(.caption)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .buttonBorderShape(.capsule)
+            }
+            .frame(height: 24)
+            HStack {
+                Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))").monospacedDigit()
+                Spacer()
+                if let r = model.speed.latest {
+                    Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
+                           "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
+            }
+            .frame(height: 20)
         }
-        .buttonStyle(.glass)
-        .controlSize(.regular)
+        .padding(.bottom, 2)
     }
 
     private var header: some View {
@@ -149,8 +184,8 @@ struct MenuBarPanel: View {
     }
 
     private func meter(_ title: String, _ value: Double, tone: Tone? = nil) -> some View {
-        HStack(spacing: 10) {
-            Text(title).frame(width: 40, alignment: .leading)
+        GridRow {
+            Text(title).lineLimit(1).fixedSize()
             LevelBar(value: value, tone: tone)
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 44, alignment: .trailing)
         }

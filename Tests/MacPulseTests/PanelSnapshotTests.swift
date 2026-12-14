@@ -28,4 +28,25 @@ func panelSnapshots() async throws {
         let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
         try png.write(to: out.appendingPathComponent(chinese ? "ai_zh.png" : "ai_en.png"))
     }
+    // 菜单栏面板首页：用 AppKit 离屏窗口画，进度条和按钮也能画出来
+    await model.sampleNow()
+    try? await Task.sleep(for: .seconds(1.2))
+    await model.sampleNow()
+    for chinese in [true, false] {
+        PulseLanguage.isChinese = chinese
+        model.panelPage = .status
+        let host = NSHostingView(rootView: MenuBarPanel().environment(model).environment(Prefs.shared)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.frame = NSRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(300))
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: out.appendingPathComponent(chinese ? "panel_zh.png" : "panel_en.png"))
+    }
 }
