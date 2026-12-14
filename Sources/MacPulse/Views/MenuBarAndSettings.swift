@@ -56,6 +56,15 @@ struct MenuBarPanel: View {
                            removal: .opacity.animation(PanelMotion.exit))
     }
 
+    /// 玻璃按钮的变形 ID：打开「减弱动态效果」时不给 ID，换页只淡入淡出，不变形。
+    private func morphID(_ page: AppModel.PanelPage) -> AppModel.PanelPage? {
+        reduceMotion ? nil : page
+    }
+
+    private var glassTransition: GlassEffectTransition {
+        reduceMotion ? .identity : .matchedGeometry
+    }
+
     private func go(_ page: AppModel.PanelPage) {
         withAnimation(PanelMotion.page(reduceMotion: reduceMotion)) { model.panelPage = page }
     }
@@ -72,7 +81,8 @@ struct MenuBarPanel: View {
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
-                .glassEffectID(glassID, in: glass)
+                .glassEffectID(morphID(glassID), in: glass)
+                .glassEffectTransition(glassTransition)
                 .accessibilityLabel(L("返回", "Back"))
                 Text(title).font(.headline)
                 Spacer()
@@ -108,7 +118,8 @@ struct MenuBarPanel: View {
                     Label(L("AI 额度", "AI Quota"), systemImage: "sparkles").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .glassEffectID(AppModel.PanelPage.ai, in: glass)
+                .glassEffectID(morphID(.ai), in: glass)
+                .glassEffectTransition(glassTransition)
             }
             .controlSize(.large)
             .buttonBorderShape(Self.buttonShape)
@@ -186,13 +197,16 @@ struct MenuBarPanel: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
                 .buttonBorderShape(.capsule)
-                .glassEffectID(AppModel.PanelPage.speed, in: glass)
+                .glassEffectID(morphID(.speed), in: glass)
+                .glassEffectTransition(glassTransition)
             }
             .frame(height: 24)
-            Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))")
+            // 按显示出来的文字触发动画：文字没变就不动，任何一边变了都会动
+            let rates = "↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))"
+            Text(rates)
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n.downloadBytesPerSecond + n.uploadBytesPerSecond)
+                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: rates)
             if let r = model.speed.latest {
                 Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
                        "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
@@ -249,8 +263,9 @@ struct MenuBarPanel: View {
                 .contentTransition(.numericText(value: value))
         }
         .frame(height: 26)
-        // 新读数到了，进度条和数字一起平滑地变过去（减弱动态效果时直接变）
-        .animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+        // 显示的百分比变了，进度条和数字一起平滑地变过去（减弱动态效果时直接变）；
+        // 读数只差零点几、显示的数字没变时不做动画，面板开着时省一点 CPU
+        .animation(PanelMotion.value(reduceMotion: reduceMotion), value: Fmt.percent(value))
     }
 
     private func pair(_ key: String, _ value: String, primaryKey: Bool = false) -> some View {

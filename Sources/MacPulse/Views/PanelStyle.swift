@@ -6,11 +6,17 @@ enum PanelMotion {
     /// 调试版可以把动画放慢几倍来检查（MACPULSE_SLOW_MOTION=10），正式版固定为 1。
     static let slowdown: Double = {
         #if DEBUG
-        return max(1, Double(ProcessInfo.processInfo.environment["MACPULSE_SLOW_MOTION"] ?? "") ?? 1)
+        return slowdown(from: ProcessInfo.processInfo.environment["MACPULSE_SLOW_MOTION"])
         #else
         return 1
         #endif
     }()
+
+    /// 放慢倍数：只接受 1～20 之间的有限数；写错、inf、nan 都按 1（不放慢），太大按 20。
+    static func slowdown(from raw: String?) -> Double {
+        guard let value = raw.flatMap({ Double($0) }), value.isFinite else { return 1 }
+        return min(max(value, 1), 20)
+    }
 
     /// 换页：0.35 秒平滑曲线，不回弹。
     static func page(reduceMotion: Bool) -> Animation {
