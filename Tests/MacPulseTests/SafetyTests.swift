@@ -203,3 +203,35 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     #expect(UninstallerModel.carriedSelection(previousIDs: [a], previousSelection: [a],
                                               newIDs: [a], newDefaults: [], sharedData: true).isEmpty)
 }
+
+@MainActor
+@Test func reloadCarriesTicksOnlyForTheSameAppAndTheLatestScan() {
+    let a = "/L/Application Support/com.vendor.editor", b = "/L/Caches/com.vendor.editor"
+    let old = app("com.vendor.editor", path: "/Applications/Editor.app")
+    func model(selectedApp: InstalledApp) -> UninstallerModel {
+        let m = UninstallerModel()
+        m.apps = [selectedApp]
+        m.selectedID = selectedApp.id
+        m.leftovers = [leftover(a), leftover(b)]
+        m.leftoverSelection = [a, b]          // select() 刚算出的默认勾选
+        return m
+    }
+    // 用户之前取消了 a
+    let snapshot = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [a, b], selection: [b], hadLeftovers: true)
+
+    // 同一个应用、结果是本次重新读取算的：保留用户的选择
+    let same = model(selectedApp: old)
+    same.applyCarry(snapshot, selectGeneration: same.leftoverGeneration)
+    #expect(same.leftoverSelection == [b])
+
+    // 期间用户又选了一次，本次结果已被更新的一次取代：不动当前勾选
+    let superseded = model(selectedApp: old)
+    superseded.leftoverSelection = [a]
+    superseded.applyCarry(snapshot, selectGeneration: superseded.leftoverGeneration - 1)
+    #expect(superseded.leftoverSelection == [a])
+
+    // 同一路径换成了 bundle id 不同的应用：旧勾选不带过去
+    let replaced = model(selectedApp: app("com.vendor.editor2", path: "/Applications/Editor.app"))
+    replaced.applyCarry(snapshot, selectGeneration: replaced.leftoverGeneration)
+    #expect(replaced.leftoverSelection == [a, b])
+}

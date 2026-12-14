@@ -314,6 +314,7 @@ final class UninstallerModel {
         loading = true
         let inventory = self.inventory
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
+        let oldApps = apps
         (apps, appIdentities) = await Task.detached(priority: .userInitiated) { () -> ([InstalledApp], [String: FileIdentity]) in
             let list = await inventory.listApps(progress: handler)
             return (list, FileIdentity.snapshot(list.map(\.url)))
@@ -321,15 +322,12 @@ final class UninstallerModel {
         // 列表变了，当前选中应用的残留要按新列表重算（例如新装了同 id 的另一份拷贝）；
         // 用户已经勾选/取消勾选过的项目保持原样，只有新出现的项目用默认勾选
         if let id = selectedID {
-            let previousIDs = Set(leftovers.map(\.id))
-            let previousSelection = leftoverSelection
-            let hadLeftovers = !loadingLeftovers
+            let snapshot = CarrySnapshot(
+                appID: id, previousApp: oldApps.first { $0.id == id },
+                ids: Set(leftovers.map(\.id)), selection: leftoverSelection, hadLeftovers: !loadingLeftovers)
+            let generation = leftoverGeneration + 1   // select() 一开始就会把代数加一
             await select(id)
-            if selectedID == id, !loadingLeftovers, hadLeftovers {
-                leftoverSelection = Self.carriedSelection(
-                    previousIDs: previousIDs, previousSelection: previousSelection,
-                    newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
-            }
+            applyCarry(snapshot, selectGeneration: generation)
         }
         loading = false
         loaded = true
@@ -361,7 +359,28 @@ final class UninstallerModel {
     /// 还装着另一份同 bundle id 的拷贝：资源库里的数据是两份共用的，一项都不默认勾。
     var sharedIdentifierWarning = false
     private var appIdentities: [String: FileIdentity] = [:]
-    private var leftoverGeneration = 0
+    private(set) var leftoverGeneration = 0
+
+    /// 重新读取前，当前选中应用和它的勾选状态。
+    struct CarrySnapshot {
+        let appID: String
+        let previousApp: InstalledApp?
+        let ids: Set<String>
+        let selection: Set<String>
+        let hadLeftovers: Bool
+    }
+
+    /// 把重新读取前的勾选带到新结果上。只在这些都成立时才带：
+    /// 还选着同一个应用；这次的残留结果就是本次重新读取算出来的（没被更新的一次选择取代）；
+    /// 这个路径上还是同一个 bundle id 的应用（换成了别的应用就按新应用的默认勾选）。
+    func applyCarry(_ s: CarrySnapshot, selectGeneration: Int) {
+        guard s.hadLeftovers, selectedID == s.appID, leftoverGeneration == selectGeneration, !loadingLeftovers,
+              let old = s.previousApp, let app = selectedApp, app.bundleIdentifier == old.bundleIdentifier
+        else { return }
+        leftoverSelection = Self.carriedSelection(
+            previousIDs: s.ids, previousSelection: s.selection,
+            newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
+    }
 
     func select(_ id: String?) async {
         selectedID = id
