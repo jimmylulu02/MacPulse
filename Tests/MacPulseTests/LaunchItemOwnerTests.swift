@@ -34,12 +34,22 @@ private func fakeApp(_ dir: URL, _ name: String, id: String, display: String? = 
     #expect(o2.name == "Grammarly Desktop" && o2.component == "Update Service")
 }
 
-@Test func labelMatchingAnInstalledAppUsesThatApp() {
+@Test func labelMatchingAnInstalledAppUsesThatAppOnlyWhenProven() {
     let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app")
-    let owner = LaunchItemOwnerResolver.resolve(item("com.google.Chrome.UpdaterAgent", program: "/missing/updater"),
-                                                appForBundleID: { $0 == "com.google.Chrome" ? chrome : nil },
-                                                fileExists: { _ in false })
-    #expect(owner.appURL == chrome && owner.kind == .app)
+    let chromeApp: (String) -> URL? = { $0 == "com.google.Chrome" ? chrome : nil }
+    let chromeSigned: (URL) -> CodeIdentity = {
+        $0 == chrome ? CodeIdentity(signature: .developerID(team: "EQHXZ8M8AV"), identifier: "com.google.Chrome") : .none
+    }
+    // 程序不见了、也没有签名可以核对：只凭 Label 不借用 Chrome 的图标和名字
+    let guess = LaunchItemOwnerResolver.resolve(item("com.google.Chrome.UpdaterAgent", program: "/missing/updater"),
+                                                appForBundleID: chromeApp, fileExists: { _ in false }, codeIdentity: chromeSigned)
+    #expect(guess.appURL == nil && guess.kind == .vendor && !guess.verified)
+    #expect(guess.name == "Google" && guess.component == "Chrome Updater Agent")
+    // 程序和 Chrome 是同一个开发者签名的：认作 Chrome
+    var signed = item("com.google.Chrome.UpdaterAgent", program: "/Library/Google/updater")
+    signed.signature = .developerID(team: "EQHXZ8M8AV")
+    let owner = LaunchItemOwnerResolver.resolve(signed, appForBundleID: chromeApp, fileExists: { _ in false }, codeIdentity: chromeSigned)
+    #expect(owner.appURL == chrome && owner.kind == .app && owner.verified)
     #expect(owner.component == "Updater Agent")
 }
 

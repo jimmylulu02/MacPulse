@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Security
 import PulseCore
 
 /// 启动项属于哪个应用。「启动项」页用它显示图标和名字，而不是 com.xxx.yyy 这种原始名字。
@@ -18,6 +19,27 @@ struct LaunchItemOwner: Sendable, Hashable {
     /// 所属应用的位置，取图标用。
     let appURL: URL?
     let kind: Kind
+    /// 所属应用是从程序本身核实过的：程序就在这个应用包里，或和应用是同一个开发者签名的。
+    /// 只凭 Label 猜的不算（Label 谁都能随便写），那种情况不带 appURL，也不借用别的应用的图标和名字。
+    let verified: Bool
+
+    init(name: String, component: String?, appURL: URL?, kind: Kind, verified: Bool = false) {
+        self.name = name; self.component = component; self.appURL = appURL; self.kind = kind; self.verified = verified
+    }
+
+    /// 名字加上小字，给读屏和需要一句话说清是哪一项的地方用。
+    var fullName: String {
+        guard let component else { return name }
+        return L("\(name)（\(component)）", "\(name) (\(component))")
+    }
+}
+
+/// 代码签名里能说明「这个程序是谁的」的两样：签名者和签名标识符。
+struct CodeIdentity: Sendable, Hashable {
+    var signature: CodeSignature
+    var identifier: String?
+
+    static let none = CodeIdentity(signature: .unknown, identifier: nil)
 }
 
 enum LaunchItemOwnerResolver {
@@ -36,11 +58,12 @@ enum LaunchItemOwnerResolver {
     /// 反向域名常见的开头，用来从 Label 里认出厂商名。
     private static let reverseDNSRoots: Set<String> = ["com", "org", "net", "io", "co", "us", "de", "cn", "app", "dev", "me", "ai"]
 
-    /// 按顺序试：程序在哪个 .app 里 → Label 对应的已安装应用 → 常见更新器 → Homebrew/命令行工具 → 厂商名 → 整理过的 Label。
-    /// 会读文件系统和 LaunchServices，在后台线程调用。
+    /// 按顺序试：程序在哪个 .app 里 → Label 对应的已安装应用（要核实过）→ 常见更新器 → Homebrew/命令行工具 → 厂商名 → 整理过的 Label。
+    /// 会读文件系统、LaunchServices 和代码签名，在后台线程调用。
     static func resolve(_ item: LaunchItem,
                         appForBundleID: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
-                        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> LaunchItemOwner {
+                        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                        codeIdentity: (URL) -> CodeIdentity = { LaunchItemOwnerResolver.codeIdentity(at: $0) }) -> LaunchItemOwner {
         let label = cleanLabel(item.label)
 
         // 1. 程序在某个应用包里：取最外层的那个应用
@@ -49,18 +72,19 @@ enum LaunchItemOwnerResolver {
             let innerName = inner.map(appName)
             let component = innerName.flatMap { $0 == name ? nil : $0 }
                 ?? componentName(label: label, appBundleID: bundleIdentifier(of: outer), ownerName: name)
-            return LaunchItemOwner(name: name, component: component, appURL: outer, kind: .app)
+            return LaunchItemOwner(name: name, component: component, appURL: outer, kind: .app, verified: true)
         }
 
-        // 2. Label 是（或以）某个已安装应用的 bundle id（开头）
+        // 2. Label 是（或以）某个已安装应用的 bundle id（开头），并且核实得了确实是这个应用的
         let parts = label.split(separator: ".").map(String.init)
         if parts.count >= 3 {
             for n in stride(from: parts.count, through: 3, by: -1) {
                 let id = parts.prefix(n).joined(separator: ".")
-                if let url = appForBundleID(id) {
+                if let url = appForBundleID(id), belongs(item, to: url, appID: id, codeIdentity: codeIdentity) {
                     let name = appName(url)
                     let rest = parts.dropFirst(n).joined(separator: ".")
-                    return LaunchItemOwner(name: name, component: rest.isEmpty ? nil : humanize(rest), appURL: url, kind: .app)
+                    return LaunchItemOwner(name: name, component: rest.isEmpty ? nil : humanize(rest), appURL: url, kind: .app,
+                                           verified: true)
                 }
             }
         }
@@ -91,6 +115,100 @@ enum LaunchItemOwnerResolver {
 
         // 6. 实在认不出：整理一下 Label
         return LaunchItemOwner(name: readableName(label), component: nil, appURL: nil, kind: .unknown)
+    }
+
+    /// Label 只是一个名字，谁都能写成 com.apple.Safari.xxx。只有这些情况才算这个启动项真的属于那个应用：
+    /// (a) 程序就在这个应用包里；
+    /// (b) 程序和应用是同一个开发者（Team ID）签名的；
+    /// (c) 两者都是 Apple 签名，并且程序的签名标识符也是这个应用的 bundle id（开头）——
+    ///     否则 /bin/bash、python3 这类 Apple 自带的通用程序就能冒充 Apple 的应用。
+    static func belongs(_ item: LaunchItem, to app: URL, appID: String, codeIdentity: (URL) -> CodeIdentity) -> Bool {
+        if let program = item.programPath, isInside(program, bundle: app) { return true }
+        switch item.signature {
+        case .developerID(let team):
+            return codeIdentity(app).signature == .developerID(team: team)
+        case .apple:
+            guard let program = item.programPath, codeIdentity(app).signature == .apple,
+                  let identifier = codeIdentity(URL(fileURLWithPath: program)).identifier?.lowercased()
+            else { return false }
+            let id = appID.lowercased()
+            return identifier == id || identifier.hasPrefix(id + ".")
+        case .adHoc, .unsigned, .unknown:
+            return false
+        }
+    }
+
+    private static func isInside(_ path: String, bundle: URL) -> Bool {
+        let program = URL(fileURLWithPath: path).standardizedFileURL.path
+        let root = bundle.standardizedFileURL.path
+        return program.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    /// 读一个程序或应用包的签名。签名校验不过就什么都不信（返回 .none）；不校验资源文件，大应用也很快。
+    static func codeIdentity(at url: URL) -> CodeIdentity {
+        let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(canonical as CFURL, [], &code) == errSecSuccess, let code else { return .none }
+        var apple: SecRequirement?
+        if SecRequirementCreateWithString("anchor apple" as CFString, [], &apple) != errSecSuccess { apple = nil }
+        let validity = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), apple)
+        guard validity == errSecSuccess || validity == errSecCSReqFailed else { return .none }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any]
+        else { return .none }
+        let identifier = dict[kSecCodeInfoIdentifier as String] as? String
+        if validity == errSecSuccess, apple != nil { return CodeIdentity(signature: .apple, identifier: identifier) }
+        if let team = dict[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
+            return CodeIdentity(signature: .developerID(team: team), identifier: identifier)
+        }
+        return CodeIdentity(signature: .unknown, identifier: identifier)
+    }
+
+    /// 一组启动项各自属于谁。同一个分组（当前用户 / 所有用户 / 系统后台服务）里两行读起来一模一样时，
+    /// 在小字后面补上 Label 里能区分它们的那一段。
+    static func resolveAll(_ items: [LaunchItem], resolve: (LaunchItem) -> LaunchItemOwner) -> [String: LaunchItemOwner] {
+        var owners: [String: LaunchItemOwner] = [:]
+        for item in items { owners[item.id] = resolve(item) }
+        return disambiguated(owners, items: items)
+    }
+
+    static func disambiguated(_ owners: [String: LaunchItemOwner], items: [LaunchItem]) -> [String: LaunchItemOwner] {
+        struct Key: Hashable { let scope: LaunchItemScope; let name: String; let component: String? }
+        var groups: [Key: [LaunchItem]] = [:]
+        var seen: Set<String> = []
+        for item in items where seen.insert(item.id).inserted {
+            guard let o = owners[item.id] else { continue }
+            groups[Key(scope: item.scope, name: o.name, component: o.component), default: []].append(item)
+        }
+        var result = owners
+        for group in groups.values where group.count > 1 {
+            let labels = group.map { cleanLabel($0.label).split(separator: ".").map(String.init) }
+            let shortest = labels.map(\.count).min() ?? 0
+            // 大家共有的结尾（例如都以 .agent 结尾）不用来区分
+            var common = 0
+            while common < shortest, Set(labels.map { $0[$0.count - 1 - common] }).count == 1 { common += 1 }
+            // 从结尾往前多取几段，直到每一行都不一样
+            let longest = labels.map(\.count).max() ?? 0
+            var k = common + 1
+            while k < longest, Set(labels.map { Array($0.suffix(k)) }).count < labels.count { k += 1 }
+            for (item, comps) in zip(group, labels) {
+                guard let owner = owners[item.id] else { continue }
+                var tail = humanize(comps.suffix(k).dropLast(common).joined(separator: "."))
+                if tail.isEmpty { tail = humanize(comps.joined(separator: ".")) }
+                // Label 完全一样（两个文件写了同一个 Label）：用文件名区分
+                if labels.filter({ $0 == comps }).count > 1 { tail = item.plistURL.deletingPathExtension().lastPathComponent }
+                let component = owner.component.map { L("\($0)（\(tail)）", "\($0) (\(tail))") } ?? tail
+                result[item.id] = LaunchItemOwner(name: owner.name, component: component, appURL: owner.appURL,
+                                                  kind: owner.kind, verified: owner.verified)
+            }
+        }
+        return result
+    }
+
+    /// 什么时候在行里写出程序路径：有风险的、或者没能核实属于哪个应用的，都要让人看到它实际运行的是什么。
+    static func showsProgramPath(_ item: LaunchItem, owner: LaunchItemOwner) -> Bool {
+        !item.risks.isEmpty || !owner.verified || owner.appURL == nil
     }
 
     /// 没有 Label 的 plist 在列表里用的是文件名，去掉 .plist。

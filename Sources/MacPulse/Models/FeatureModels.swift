@@ -372,10 +372,10 @@ final class UninstallerModel {
 
     /// 把重新读取前的勾选带到新结果上。只在这些都成立时才带：
     /// 还选着同一个应用；这次的残留结果就是本次重新读取算出来的（没被更新的一次选择取代）；
-    /// 这个路径上还是同一个 bundle id 的应用（换成了别的应用就按新应用的默认勾选）。
+    /// 这个路径上还是同一个 bundle id 的应用（换成了别的应用就按新应用的默认勾选；读不到 bundle id 的不算同一个）。
     func applyCarry(_ s: CarrySnapshot, selectGeneration: Int) {
         guard s.hadLeftovers, selectedID == s.appID, leftoverGeneration == selectGeneration, !loadingLeftovers,
-              let old = s.previousApp, let app = selectedApp, app.bundleIdentifier == old.bundleIdentifier
+              let oldID = s.previousApp?.bundleIdentifier, let newID = selectedApp?.bundleIdentifier, oldID == newID
         else { return }
         leftoverSelection = Self.carriedSelection(
             previousIDs: s.ids, previousSelection: s.selection,
@@ -580,31 +580,79 @@ final class LaunchItemsModel {
     var loading = false
     var loaded = false
     var errorMessage: String?
-    private var icons: [String: NSImage] = [:]
+    /// 在画界面时写入，不能触发界面刷新。
+    @ObservationIgnored private var icons: [String: NSImage] = [:]
+    /// owners 是按哪种界面语言算的（「Google 软件更新」「Homebrew 服务」这类字是按当时的语言生成的）。
+    @ObservationIgnored private var ownersChinese: Bool?
+    @ObservationIgnored private var relabeling = false
+    /// 每次重新读取加一；切换语言后的重算发现期间重新读取过，就以那次为准。
+    @ObservationIgnored private var generation = 0
+    /// 测试可替换：算一个启动项属于谁；当前界面是不是中文。
+    @ObservationIgnored var resolveOwner: @Sendable (LaunchItem) -> LaunchItemOwner = { LaunchItemOwnerResolver.resolve($0) }
+    @ObservationIgnored var currentLanguageIsChinese: () -> Bool = { PulseLanguage.isChinese }
 
     func scan() async {
         guard !loading else { return }
         loading = true
-        let (found, resolved) = await Task.detached(priority: .userInitiated) { () -> ([LaunchItem], [String: LaunchItemOwner]) in
-            let list = await LaunchItemScanner.scan()
-            var map: [String: LaunchItemOwner] = [:]
-            for item in list { map[item.id] = LaunchItemOwnerResolver.resolve(item) }
-            return (list, map)
-        }.value
-        owners = resolved
-        // 同一类里按应用名排，同一个应用的几项挨在一起
-        items = found.sorted { a, b in
-            let na = resolved[a.id]?.name ?? a.label, nb = resolved[b.id]?.name ?? b.label
-            let byName = na.localizedStandardCompare(nb)
-            return byName == .orderedSame ? a.label < b.label : byName == .orderedAscending
-        }
+        let found = await Task.detached(priority: .userInitiated) { await LaunchItemScanner.scan() }.value
+        await show(found)
         loading = false
         loaded = true
     }
 
+    /// 算出每项属于谁，排好序后显示。
+    func show(_ found: [LaunchItem]) async {
+        generation += 1
+        let mine = generation
+        let chinese = currentLanguageIsChinese()
+        let resolve = resolveOwner
+        let resolved = await Task.detached(priority: .userInitiated) {
+            LaunchItemOwnerResolver.resolveAll(found, resolve: resolve)
+        }.value
+        guard mine == generation else { return }
+        owners = resolved
+        ownersChinese = chinese
+        items = Self.sorted(found, owners: resolved)
+    }
+
+    /// 有风险的排最前（和扫描结果一致），然后按应用名排，同一个应用的几项挨在一起，最后按 Label。
+    nonisolated static func sorted(_ items: [LaunchItem], owners: [String: LaunchItemOwner]) -> [LaunchItem] {
+        items.sorted { a, b in
+            if a.risks.isEmpty != b.risks.isEmpty { return !a.risks.isEmpty }
+            let na = owners[a.id]?.name ?? a.label, nb = owners[b.id]?.name ?? b.label
+            let byName = na.localizedStandardCompare(nb)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            if a.label != b.label { return a.label < b.label }
+            return a.plistURL.path < b.plistURL.path
+        }
+    }
+
     func owner(of item: LaunchItem) -> LaunchItemOwner {
-        owners[item.id] ?? LaunchItemOwner(name: LaunchItemOwnerResolver.readableName(LaunchItemOwnerResolver.cleanLabel(item.label)),
-                                           component: nil, appURL: nil, kind: .unknown)
+        if let built = ownersChinese, built != currentLanguageIsChinese(), !relabeling {
+            // 在画界面时被调用：不在这里改状态，放到下一轮去重算
+            relabeling = true
+            Task { [weak self] in
+                await self?.relabelIfLanguageChanged()
+            }
+        }
+        return owners[item.id] ?? LaunchItemOwner(name: LaunchItemOwnerResolver.readableName(LaunchItemOwnerResolver.cleanLabel(item.label)),
+                                                  component: nil, appURL: nil, kind: .unknown)
+    }
+
+    /// 切换了界面语言：按新语言把名字重算一遍（在后台算，算完列表自动刷新）。
+    func relabelIfLanguageChanged() async {
+        defer { relabeling = false }
+        guard let built = ownersChinese, built != currentLanguageIsChinese() else { return }
+        let list = items, mine = generation
+        let chinese = currentLanguageIsChinese()
+        let resolve = resolveOwner
+        let resolved = await Task.detached(priority: .userInitiated) {
+            LaunchItemOwnerResolver.resolveAll(list, resolve: resolve)
+        }.value
+        guard mine == generation else { return }   // 期间重新读取过
+        owners = resolved
+        ownersChinese = chinese
+        items = Self.sorted(items, owners: resolved)   // 期间移除的不会回来
     }
 
     /// 应用图标（系统有缓存，这里再按路径记一份，避免每次重画都去取）。
