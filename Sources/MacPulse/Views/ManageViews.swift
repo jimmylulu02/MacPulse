@@ -253,6 +253,11 @@ struct LaunchItemsView: View {
                 if !details.isEmpty {
                     Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
+                // 有风险或没能核实属于哪个应用时，写出它实际运行的程序
+                if LaunchItemOwnerResolver.showsProgramPath(item, owner: owner) {
+                    Text(item.programPath ?? L("（没有写明程序）", "(no program specified)"))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
                 HStack(spacing: 8) {
                     Text(signatureText(item.signature)).font(.caption).foregroundStyle(.secondary)
                     ForEach(item.risks, id: \.self) { risk in
@@ -276,7 +281,7 @@ struct LaunchItemsView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 28)
-                .accessibilityLabel(L("\(owner.name) 的操作", "Actions for \(owner.name)"))
+                .accessibilityLabel(L("\(owner.fullName) 的操作", "Actions for \(owner.fullName)"))
         }
         .padding(.vertical, 3)
         .help("\(item.label)\n\(item.programPath ?? L("（没有写明程序）", "(no program specified)"))")
@@ -360,12 +365,17 @@ struct SecurityView: View {
                     SectionTitle(title: L("需要看一眼的启动项", "Startup Items to Review"), trailing: "\(risky.count)")
                     GroupPanel {
                         ForEach(Array(risky.prefix(5).enumerated()), id: \.element.id) { index, i in
+                            let owner = model.launch.owner(of: i)
                             PanelRow(showDivider: index < min(risky.count, 5) - 1) {
                                 Image(systemName: Tone.warning.symbol).foregroundStyle(.orange)
-                                Text(i.label).lineLimit(1)
+                                Text(owner.name).lineLimit(1)
+                                if let component = owner.component {
+                                    Text(component).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                }
                                 Spacer()
                                 Button(L("查看", "Review")) { model.selection = .launchItems }.buttonStyle(.link)
                             }
+                            .help("\(i.label)\n\(i.programPath ?? L("（没有写明程序）", "(no program specified)"))")
                         }
                     }
                 }

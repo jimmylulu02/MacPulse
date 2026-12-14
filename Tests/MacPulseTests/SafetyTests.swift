@@ -235,3 +235,18 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     replaced.applyCarry(snapshot, selectGeneration: replaced.leftoverGeneration)
     #expect(replaced.leftoverSelection == [a, b])
 }
+
+// 启动项显示审查（C7）：两个都读不到 bundle id 的应用不算「同一个应用」，旧勾选不带过去
+@MainActor
+@Test func reloadDoesNotCarryTicksBetweenAppsWithoutBundleIDs() {
+    let a = "/L/Application Support/Editor", b = "/L/Caches/Editor"
+    let old = app(nil, path: "/Applications/Editor.app")
+    let m = UninstallerModel()
+    m.apps = [app(nil, path: "/Applications/Editor.app")]
+    m.selectedID = old.id
+    m.leftovers = [leftover(a), leftover(b)]
+    m.leftoverSelection = [a, b]          // 新结果的默认勾选
+    let snapshot = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [a, b], selection: [b], hadLeftovers: true)
+    m.applyCarry(snapshot, selectGeneration: m.leftoverGeneration)
+    #expect(m.leftoverSelection == [a, b])
+}
