@@ -45,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 关掉主窗口后继续在菜单栏运行。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// 退出时停掉正在进行的测速：取消回调会当场结束 networkQuality，不留下还在跑的测速进程。
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { AppModel.shared.speed.cancel() }
+    }
 }
 
 /// 菜单栏上的图标（可选带一个数字）。图标用 SF 符号，系统自动适配浅色/深色菜单栏。

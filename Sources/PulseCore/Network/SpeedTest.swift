@@ -5,16 +5,28 @@ import Foundation
 /// 用系统自带的 /usr/bin/networkQuality 测网速（苹果的测速服务器）。
 public enum SpeedTest {
     /// 跑一次测速。interface 为 nil 时走系统当前的网络；给了接口名（例如 Wi-Fi 的 en0）就只走那个接口，
-    /// 插着网线时也能单独测 Wi-Fi。任务被取消时结束测速进程并返回 .cancelled。
+    /// 插着网线时也能单独测 Wi-Fi。任务被取消时立刻结束测速进程并返回 .cancelled。
     public static func run(maxSeconds: Int = 15, interface: String? = nil) async -> Result<SpeedTestResult, SpeedTestError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
-        if let interface, !isValidInterfaceName(interface) { return .failure(.unavailable) }
+        if let interface, !isValidInterfaceName(interface) {
+            return .failure(.failed(tr("无法使用这个网络接口测速", "Can’t run the test on that network interface")))
+        }
+        let executable = "/usr/bin/networkQuality"
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return .failure(.unavailable) }
         let seconds = min(60, max(5, maxSeconds))
+        let arguments = ["-c", "-M", String(seconds)] + (interface.map { ["-I", $0] } ?? [])
+        return await run(executable: executable, arguments: arguments, timeout: TimeInterval(seconds + 30))
+    }
+
+    /// 在后台线程跑测速工具并解析输出。任务被取消时，取消回调里马上结束进程（不等后台线程发现）。
+    /// 测试里用假的可执行文件代替 networkQuality。
+    static func run(executable: String, arguments: [String], timeout: TimeInterval) async -> Result<SpeedTestResult, SpeedTestError> {
         let cancellation = Cancellation()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(returning: runInBackground(seconds: seconds, interface: interface, cancellation: cancellation))
+                    continuation.resume(returning: runProcess(executable: executable, arguments: arguments,
+                                                              timeout: timeout, cancellation: cancellation))
                 }
             }
         } onCancel: {
@@ -81,40 +93,47 @@ public enum SpeedTest {
         !name.isEmpty && name.count <= 16 && name.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII }
     }
 
-    private static func runInBackground(seconds: Int, interface: String?, cancellation: Cancellation) -> Result<SpeedTestResult, SpeedTestError> {
+    static func runProcess(executable: String, arguments: [String], timeout: TimeInterval,
+                           cancellation: Cancellation) -> Result<SpeedTestResult, SpeedTestError> {
+        // 已经取消了就不启动
         guard !cancellation.isCancelled else { return .failure(.cancelled) }
-        let executable = "/usr/bin/networkQuality"
-        guard FileManager.default.isExecutableFile(atPath: executable) else { return .failure(.unavailable) }
 
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-c", "-M", String(seconds)] + (interface.map { ["-I", $0] } ?? [])
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         let finished = cancellation.finished
         process.terminationHandler = { _ in finished.signal() }
 
-        let deadline = DispatchTime.now() + .seconds(seconds + 30)
+        let deadline = DispatchTime.now() + timeout
         let failure = SpeedTestError.failed(tr("测速失败，请检查网络连接", "The speed test failed. Check your network connection."))
         do {
             try process.run()
-            defer {
-                if process.isRunning { process.terminate() }
-                try? output.fileHandleForReading.close()
-            }
+        } catch {
+            try? output.fileHandleForReading.close()
+            return .failure(failure)
+        }
+        defer {
+            stop(process)
+            try? output.fileHandleForReading.close()
+        }
+        // 取消可能正好发生在启动的那一刻：登记时发现已经取消，就马上结束它（上面的 defer）。
+        guard cancellation.attach(process) else { return .failure(.cancelled) }
 
+        do {
             guard let data = try readOutput(output.fileHandleForReading, from: process, until: deadline, cancellation: cancellation),
                   finished.wait(timeout: deadline) == .success else {
                 if cancellation.isCancelled { return .failure(.cancelled) }
                 return .failure(.failed(tr("测速超时", "The speed test timed out")))
             }
             guard !cancellation.isCancelled else { return .failure(.cancelled) }
-            guard process.terminationReason == .exit, process.terminationStatus == 0 else { return .failure(failure) }
-            guard var result = parse(json: data, date: Date()) else {
-                return .failure(errorCode(json: data).map { .failed(failureMessage(errorCode: $0)) } ?? failure)
-            }
+            // 出错退出时输出里通常也带 error_code，能说清原因就说清
+            let reported = errorCode(json: data).map { SpeedTestError.failed(failureMessage(errorCode: $0)) }
+            guard process.terminationReason == .exit, process.terminationStatus == 0 else { return .failure(reported ?? failure) }
+            guard var result = parse(json: data, date: Date()) else { return .failure(reported ?? failure) }
             if result.connection == .other, let name = result.interfaceName, name == WiFiInfo.current()?.interfaceName {
                 result.connection = .wifi
             }
@@ -124,22 +143,38 @@ public enum SpeedTest {
         }
     }
 
-    private static func readOutput(_ handle: FileHandle, from process: Process, until deadline: DispatchTime,
-                                   cancellation: Cancellation) throws -> Data? {
+    /// 结束进程：先请它退出（SIGTERM），过了 grace 秒还在就强制结束（SIGKILL）。
+    static func stop(_ process: Process, grace: TimeInterval = 2) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let giveUp = Date().addingTimeInterval(grace)
+        while process.isRunning, Date() < giveUp { usleep(20_000) }
+        guard process.isRunning else { return }
+        kill(process.processIdentifier, SIGKILL)
+        let reaped = Date().addingTimeInterval(1)
+        while process.isRunning, Date() < reaped { usleep(10_000) }
+    }
+
+    static func readOutput(_ handle: FileHandle, from process: Process, until deadline: DispatchTime,
+                           cancellation: Cancellation, drainTime: TimeInterval = 1) throws -> Data? {
         let descriptor = handle.fileDescriptor
         var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         var buffer = [UInt8](repeating: 0, count: 8192)
         var data = Data()
+        // 进程结束后，输出可能还在管道里：继续读到 EOF；但别的进程占着管道时最多再等 drainTime 秒。
+        var drainDeadline: DispatchTime?
 
         // 边跑边读，每次最多等 100 毫秒，以便及时响应取消。
         while !cancellation.isCancelled {
             let now = DispatchTime.now()
+            if let drainDeadline, now >= drainDeadline { break }
             guard now < deadline else { return nil }
-            let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+            let end = drainDeadline.map { min($0, deadline) } ?? deadline
+            let remaining = end.uptimeNanoseconds - now.uptimeNanoseconds
             let milliseconds = Int32(min(100, (remaining - 1) / 1_000_000 + 1))
             let ready = poll(&event, 1, milliseconds)
             if ready == 0 {
-                if !process.isRunning { break }
+                if drainDeadline == nil, !process.isRunning { drainDeadline = DispatchTime.now() + drainTime }
                 continue
             }
             if ready < 0 {
@@ -157,15 +192,31 @@ public enum SpeedTest {
         return cancellation.isCancelled ? nil : data
     }
 
-    private final class Cancellation: @unchecked Sendable {
+    /// 取消标记，同时记着正在跑的进程：取消时马上结束它。多个线程会同时访问，用锁保护。
+    final class Cancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
+        private var process: Process?
         let finished = DispatchSemaphore(value: 0)
 
         var isCancelled: Bool { lock.withLock { cancelled } }
 
+        /// 记下刚启动的进程。已经取消了就返回 false，调用方要马上结束这个进程。
+        func attach(_ process: Process) -> Bool {
+            lock.withLock {
+                guard !cancelled else { return false }
+                self.process = process
+                return true
+            }
+        }
+
         func cancel() {
-            lock.withLock { cancelled = true }
+            let process = lock.withLock { () -> Process? in
+                cancelled = true
+                return self.process
+            }
+            // 先发 SIGTERM；还不退出的话，跑测速的后台线程收尾时会强制结束（stop）。
+            if let process, process.isRunning { process.terminate() }
             finished.signal()
         }
     }

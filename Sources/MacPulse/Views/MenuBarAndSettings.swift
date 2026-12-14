@@ -123,7 +123,7 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// 网络：实时速率，旁边一个小的「测速」按钮；测过的话下面显示上次结果。
+    /// 网络：标题行右边一个小的「测速」按钮；下面一行是实时速率；测过的话，再下面一行小字显示上次测速结果。
     private func network(_ n: NetworkUsage) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
@@ -141,16 +141,12 @@ struct MenuBarPanel: View {
                 .buttonBorderShape(.capsule)
             }
             .frame(height: 24)
-            HStack {
-                Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))").monospacedDigit()
-                Spacer()
-                if let r = model.speed.latest {
-                    Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
-                           "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                }
+            Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))").monospacedDigit()
+            if let r = model.speed.latest {
+                Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
+                       "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
-            .frame(height: 20)
         }
         .padding(.bottom, 2)
     }
