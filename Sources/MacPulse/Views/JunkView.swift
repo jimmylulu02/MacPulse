@@ -29,10 +29,12 @@ struct JunkView: View {
                 ToolbarSpacer(.fixed)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        if junk.selectionIncludesPermanent || prefs.removalChoice == .delete {
+                        let items = junk.prepareClean()
+                        guard !items.isEmpty else { return }
+                        if items.contains(where: { $0.category == .trash }) || prefs.removalChoice == .delete {
                             ui.junkConfirmPermanent = true
                         } else {
-                            Task { await junk.clean(choice: prefs.removalChoice) }
+                            Task { await junk.clean(items, choice: prefs.removalChoice) }
                         }
                     } label: {
                         Text(junk.phase == .cleaning ? L("正在清理…", "Cleaning…") : L("清理 \(Fmt.bytes(junk.selectedSize))", "Clean \(Fmt.bytes(junk.selectedSize))"))
@@ -50,17 +52,33 @@ struct JunkView: View {
         }
         .confirmationDialog(confirmTitle, isPresented: Bindable(ui).junkConfirmPermanent) {
             Button(L("删除", "Delete"), role: .destructive) {
-                Task { await junk.clean(choice: prefs.removalChoice) }
+                if let items = junk.pendingClean { Task { await junk.clean(items, choice: prefs.removalChoice) } }
             }
-            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("取消", "Cancel"), role: .cancel) { junk.pendingClean = nil }
         } message: {
-            Text(L("这些文件会被永久删除，无法恢复。", "These files will be deleted permanently. This can’t be undone."))
+            Text(confirmMessage)
         }
     }
 
+    /// 按实际动作分开算：永久删除的部分 / 移到废纸篓的部分。
+    private var pendingSplit: (permanent: UInt64, toTrash: UInt64) {
+        let items = junk.pendingClean ?? []
+        let deleteAll = prefs.removalChoice == .delete
+        let permanent = items.filter { deleteAll || $0.category == .trash }.reduce(UInt64(0)) { $0 + $1.size }
+        let total = items.reduce(UInt64(0)) { $0 + $1.size }
+        return (permanent, total - permanent)
+    }
+
     private var confirmTitle: String {
-        let size = Fmt.bytes(junk.selectedSize)
+        let size = Fmt.bytes(pendingSplit.permanent)
         return L("永久删除 \(size) 的文件？", "Delete \(size) of files permanently?")
+    }
+
+    private var confirmMessage: String {
+        let rest = pendingSplit.toTrash
+        let base = L("这些文件会被永久删除，无法恢复。", "These files will be deleted permanently. This can’t be undone.")
+        guard rest > 0 else { return base }
+        return base + L("其余 \(Fmt.bytes(rest)) 会移到废纸篓。", " The other \(Fmt.bytes(rest)) will move to the Trash.")
     }
 
     private var idle: some View {

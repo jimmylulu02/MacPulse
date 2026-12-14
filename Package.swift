@@ -30,5 +30,11 @@ let package = Package(
             dependencies: ["PulseCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // 界面层里不依赖窗口的逻辑（删除目标核对、卸载残留判断等）。
+        .testTarget(
+            name: "MacPulseTests",
+            dependencies: ["MacPulse", "PulseCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

@@ -32,7 +32,7 @@ struct MenuBarPanel: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 2)
-                ForEach(model.processes.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(3)) { p in
+                ForEach(model.panelProcesses) { p in
                     pair(p.name, Fmt.cpu(p.cpuPercent), primaryKey: true)
                 }
             } else {

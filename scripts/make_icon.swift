@@ -2,9 +2,19 @@
 // 用法：swift scripts/make_icon.swift
 import AppKit
 
-let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
-let iconset = root.appendingPathComponent("build/AppIcon.iconset")
-try? FileManager.default.removeItem(at: iconset)
+let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".").resolvingSymlinksInPath()
+let build = root.appendingPathComponent("build")
+let iconset = build.appendingPathComponent("AppIcon.iconset")
+// 只删仓库 build/ 里真实存在的 AppIcon.iconset：build 或 iconset 是符号链接就拒绝，免得删到别处。
+func isSymlink(_ url: URL) -> Bool {
+    (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+}
+guard !isSymlink(build), !isSymlink(iconset) else {
+    FileHandle.standardError.write("拒绝继续：build 或 AppIcon.iconset 是符号链接。\n".data(using: .utf8)!)
+    exit(1)
+}
+try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
+if FileManager.default.fileExists(atPath: iconset.path) { try FileManager.default.removeItem(at: iconset) }
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 
 func render(_ px: Int) -> Data {

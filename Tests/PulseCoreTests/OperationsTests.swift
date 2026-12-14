@@ -144,3 +144,9 @@ private func writeLaunchPlist(_ value: [String: Any], to url: URL) throws {
     #expect(verify.executable == "/usr/sbin/diskutil")
     #expect(verify.arguments == ["verifyVolume", "/"])
 }
+
+@Test func launchctlPrintPathIsParsedFromFirstPathLine() {
+    let output = "gui/501/com.example.agent = {\n\tactive count = 1\n\tpath = /Users/me/Library/LaunchAgents/com.example.agent.plist\n\tstate = running\n\tendpoints = {\n\t\tpath = /tmp/other\n\t}\n}"
+    #expect(LaunchItems.loadedPlistPath(fromLaunchctlPrint: output) == "/Users/me/Library/LaunchAgents/com.example.agent.plist")
+    #expect(LaunchItems.loadedPlistPath(fromLaunchctlPrint: "Could not find service") == nil)
+}

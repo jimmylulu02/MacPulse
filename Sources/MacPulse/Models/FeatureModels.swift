@@ -32,6 +32,8 @@ final class JunkModel {
     var selected: Set<String> = []
     var lastRemoval: RemovalResult?
     var lastRemovalMovedToTrash = false
+    /// 点「清理」那一刻固定下来的目标；确认框和执行都只用它，不再读实时勾选。
+    var pendingClean: [JunkItem]?
     private var task: Task<JunkScanResult, Never>?
 
     func scan() async {
@@ -39,6 +41,7 @@ final class JunkModel {
         phase = .scanning
         progress = nil
         lastRemoval = nil
+        pendingClean = nil
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
         let t = Task.detached(priority: .userInitiated) { await JunkScanner().scan(progress: handler) }
         task = t
@@ -74,10 +77,20 @@ final class JunkModel {
         }
     }
 
-    /// 清理选中项。废纸篓里的项目永久删除；其他按设置（默认移到废纸篓）。
-    func clean(choice: RemovalChoice) async {
-        guard phase == .results else { return }
+    /// 固定当前勾选，交给确认框或直接执行。
+    func prepareClean() -> [JunkItem] {
         let items = selectedItems
+        pendingClean = items
+        return items
+    }
+
+    /// 清理固定下来的目标。废纸篓里的项目永久删除；其他按设置（默认移到废纸篓）。
+    /// 只处理仍在当前结果里的项目：期间重新扫描过，旧目标一律作废。
+    func clean(_ targets: [JunkItem], choice: RemovalChoice) async {
+        pendingClean = nil
+        guard phase == .results, let current = result else { return }
+        let currentIDs = Set(current.items.map(\.id))
+        let items = targets.filter { currentIDs.contains($0.id) }
         guard !items.isEmpty else { return }
         phase = .cleaning
         let inTrash = items.filter { $0.category == .trash }.map(\.url)
@@ -112,22 +125,30 @@ final class LargeFilesModel {
     var onlyUnopenedForAYear = false
     var sortOrder: [KeyPathComparator<LargeFile>] = [KeyPathComparator(\.size, order: .reverse)]
     var lastRemoval: RemovalResult?
-    private var task: Task<[LargeFile], Never>?
+    var removing = false
+    /// 确认框打开时固定的删除目标。
+    var pendingDelete: [LargeFile] = []
+    private(set) var thresholdMB: Int?
+    private var identities: [String: FileIdentity] = [:]
+    private var task: Task<([LargeFile], [String: FileIdentity]), Never>?
 
     func scan(thresholdMB: Int) async {
-        guard !scanning else { return }
+        guard !scanning, !removing else { return }
         scanning = true
         progress = nil
         lastRemoval = nil
+        pendingDelete = []
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
         let minimum = UInt64(thresholdMB) * 1024 * 1024
-        let t = Task.detached(priority: .userInitiated) {
-            await LargeFileScanner(minimumSize: minimum).scan(progress: handler)
+        let t = Task.detached(priority: .userInitiated) { () -> ([LargeFile], [String: FileIdentity]) in
+            let found = await LargeFileScanner(minimumSize: minimum).scan(progress: handler)
+            return (found, FileIdentity.snapshot(found.map(\.url)))
         }
         task = t
-        files = await t.value
+        (files, identities) = await t.value
         task = nil
         selection = []
+        self.thresholdMB = thresholdMB
         scanning = false
         scanned = true
     }
@@ -142,13 +163,18 @@ final class LargeFilesModel {
             .sorted(using: sortOrder)
     }
 
-    var selectedFiles: [LargeFile] { files.filter { selection.contains($0.id) } }
+    /// 只算当前筛选下看得见的勾选项：被筛掉的行即使还在 selection 里也不会被删。
+    var selectedFiles: [LargeFile] { visibleFiles.filter { selection.contains($0.id) } }
 
     func remove(_ targets: [LargeFile], choice: RemovalChoice) async {
-        let urls = targets.map(\.url)
+        guard !removing, !scanning, !targets.isEmpty else { return }
+        removing = true
+        defer { removing = false }
+        let (urls, changed) = FileIdentity.partition(targets.map(\.url), expected: identities)
         let mode = choice.mode
-        let r = await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: mode) }.value
-        lastRemoval = r
+        let r = urls.isEmpty ? RemovalResult(removed: [], freedBytes: 0, failures: [])
+            : await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: mode) }.value
+        lastRemoval = r.adding(failures: changed)
         let removed = Set(r.removed.map(\.path))
         files.removeAll { removed.contains($0.url.path) }
         selection.subtract(removed)
@@ -166,7 +192,10 @@ final class SpaceLensModel {
     var scanning = false
     var progress: ScanProgress?
     var lastRemoval: RemovalResult?
-    private var task: Task<FolderNode, Never>?
+    var removing = false
+    private var identities: [String: FileIdentity] = [:]
+    private var generation = 0
+    private var task: Task<(FolderNode, [String: FileIdentity]), Never>?
 
     var current: URL? { trail.last }
 
@@ -201,16 +230,22 @@ final class SpaceLensModel {
 
     private func load(_ url: URL) async {
         task?.cancel()
+        generation += 1
+        let mine = generation
         scanning = true
         progress = nil
         let analyzer = self.analyzer
         let handler = mainThreadProgress { [weak self] in self?.progress = $0 }
-        let t = Task.detached(priority: .userInitiated) { await analyzer.analyze(url, progress: handler) }
+        let t = Task.detached(priority: .userInitiated) { () -> (FolderNode, [String: FileIdentity]) in
+            let node = await analyzer.analyze(url, progress: handler)
+            return (node, FileIdentity.snapshot(node.children.map(\.url)))
+        }
         task = t
         let result = await t.value
-        // 期间用户可能已经换了目录
-        if trail.last == url {
-            node = result
+        // 期间用户可能已经换了目录（包括 A→B→A：只认最后一次）
+        if mine == generation, trail.last == url {
+            node = result.0
+            identities = result.1
             scanning = false
         }
     }
@@ -218,10 +253,15 @@ final class SpaceLensModel {
     func cancel() { task?.cancel() }
 
     func remove(_ child: FolderNode, choice: RemovalChoice) async {
+        guard !removing, !scanning else { return }
+        removing = true
+        defer { removing = false }
         let mode = choice.mode
+        let (urls, changed) = FileIdentity.partition([child.url], expected: identities)
         let url = child.url
-        let r = await Task.detached(priority: .userInitiated) { await Cleaner.remove([url], mode: mode) }.value
-        lastRemoval = r
+        let r = urls.isEmpty ? RemovalResult(removed: [], freedBytes: 0, failures: [])
+            : await Task.detached(priority: .userInitiated) { await Cleaner.remove([url], mode: mode) }.value
+        lastRemoval = r.adding(failures: changed)
         if !r.removed.isEmpty {
             analyzer.invalidate(url)
             if let current { await load(current) }
@@ -284,51 +324,136 @@ final class UninstallerModel {
 
     var selectedApp: InstalledApp? { apps.first { $0.id == selectedID } }
 
+    /// 点「卸载」那一刻固定的应用和残留清单。等应用退出期间用户换了选中项也不影响它。
+    struct PendingUninstall {
+        let app: InstalledApp
+        let leftoverURLs: [URL]
+    }
+    var pending: PendingUninstall?
+    var uninstalling = false
+    /// 应用没能在限定时间内退出时显示。
+    var quitFailedAppName: String?
+    private var leftoverGeneration = 0
+
     func select(_ id: String?) async {
         selectedID = id
         leftovers = []
         leftoverSelection = []
-        guard let app = selectedApp else { return }
+        quitFailedAppName = nil
+        leftoverGeneration += 1
+        let mine = leftoverGeneration
+        guard let app = selectedApp else { loadingLeftovers = false; return }
         loadingLeftovers = true
         let inventory = self.inventory
         let found = await Task.detached(priority: .userInitiated) { await inventory.leftovers(for: app) }.value
-        guard selectedID == app.id else { return }
-        leftovers = found
-        leftoverSelection = Set(found.filter { !$0.matchedByName }.map(\.id))
+        guard mine == leftoverGeneration, selectedID == app.id else { return }
+        let others = apps.compactMap(\.bundleIdentifier).filter { $0 != app.bundleIdentifier }
+        leftovers = found.filter { !Self.belongsToAnotherApp($0, target: app, otherIdentifiers: others) }
+        leftoverSelection = Set(leftovers.filter { Self.isExclusive($0, to: app) }.map(\.id))
         loadingLeftovers = false
+    }
+
+    /// 去掉扩展名（.plist、.savedState、.binarycookies）后的名字。
+    private static func baseName(_ url: URL) -> String {
+        let name = url.lastPathComponent
+        for ext in [".plist", ".savedState", ".binarycookies"] where name.hasSuffix(ext) {
+            return String(name.dropLast(ext.count))
+        }
+        return name
+    }
+
+    /// 名字其实属于另一个已安装应用（例如卸载 com.google.Chrome 时的 com.google.Chrome.canary）。
+    static func belongsToAnotherApp(_ item: AppLeftover, target: InstalledApp, otherIdentifiers: [String]) -> Bool {
+        guard let id = target.bundleIdentifier else { return false }
+        let base = baseName(item.url)
+        return otherIdentifiers.contains { other in
+            other.count > id.count && other.hasPrefix(id + ".") && (base == other || base.hasPrefix(other + "."))
+        }
+    }
+
+    /// 只有确定专属于这个应用的条目才默认勾选；前缀变体（com.x.app.helper 等）和按名字匹配的要用户自己勾。
+    static func isExclusive(_ item: AppLeftover, to app: InstalledApp) -> Bool {
+        guard !item.matchedByName, let id = app.bundleIdentifier else { return false }
+        let base = baseName(item.url)
+        if base == id { return true }
+        let parent = item.url.deletingLastPathComponent().lastPathComponent
+        if parent == "Group Containers" { return base.hasSuffix("." + id) }
+        if parent == "ByHost", base.hasPrefix(id + ".") {
+            // ByHost 偏好设置名字是「bundle id.硬件 UUID」
+            let rest = base.dropFirst(id.count + 1)
+            return !rest.isEmpty && rest.allSatisfy { $0.isHexDigit || $0 == "-" }
+        }
+        return false
     }
 
     var removalSize: UInt64 {
         (selectedApp?.size ?? 0) + leftovers.filter { leftoverSelection.contains($0.id) }.reduce(0) { $0 + $1.size }
     }
 
+    /// 只认这一份应用包正在运行的实例（同一 bundle id 的另一份拷贝不算）。
     func runningInstances(of app: InstalledApp) -> [NSRunningApplication] {
-        guard let id = app.bundleIdentifier else { return [] }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        let target = app.url.resolvingSymlinksInPath().standardizedFileURL.path
+        return NSWorkspace.shared.runningApplications.filter {
+            guard let url = $0.bundleURL else { return false }
+            return url.resolvingSymlinksInPath().standardizedFileURL.path == target
+        }
     }
 
-    /// 先请应用退出，最多等 5 秒。
+    /// 固定当前选中的应用和勾选的残留。
+    func prepareUninstall() -> PendingUninstall? {
+        guard let app = selectedApp, !uninstalling, !loadingLeftovers else { return nil }
+        let urls = leftovers.filter { leftoverSelection.contains($0.id) }.map(\.url)
+        let p = PendingUninstall(app: app, leftoverURLs: urls)
+        pending = p
+        return p
+    }
+
+    /// 先请应用正常退出（会弹保存提示），最多等 10 秒。
     func quit(_ app: InstalledApp) async -> Bool {
-        let running = runningInstances(of: app)
-        running.forEach { $0.terminate() }
-        for _ in 0..<25 {
+        runningInstances(of: app).forEach { $0.terminate() }
+        for _ in 0..<50 {
             if runningInstances(of: app).isEmpty { return true }
             try? await Task.sleep(for: .milliseconds(200))
         }
         return runningInstances(of: app).isEmpty
     }
 
-    /// 应用和勾选的残留文件一起移到废纸篓。
-    func uninstall(_ app: InstalledApp) async {
-        let urls = [app.url] + leftovers.filter { leftoverSelection.contains($0.id) }.map(\.url)
-        let r = await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: .moveToTrash) }.value
-        lastRemoval = r
+    /// 需要时先退出，再卸载。只用固定下来的清单。
+    func run(_ job: PendingUninstall) async {
+        pending = nil
+        guard !uninstalling else { return }
+        uninstalling = true
+        defer { uninstalling = false }
+        if !runningInstances(of: job.app).isEmpty {
+            guard await quit(job.app) else {
+                quitFailedAppName = job.app.name
+                return
+            }
+        }
+        await uninstall(job)
+    }
+
+    /// 先把应用本体移到废纸篓；本体成功了才处理残留，免得应用还在、设置却没了。
+    private func uninstall(_ job: PendingUninstall) async {
+        let app = job.app
+        let appURL = app.url
+        let first = await Task.detached(priority: .userInitiated) { await Cleaner.remove([appURL], mode: .moveToTrash) }.value
+        var result = first
+        let appRemoved = first.removed.contains { $0.path == appURL.path }
+        if appRemoved, !job.leftoverURLs.isEmpty {
+            let urls = job.leftoverURLs
+            let second = await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: .moveToTrash) }.value
+            result = merge(first, second)
+        }
+        lastRemoval = result
         lastRemovedAppName = app.name
-        if r.removed.contains(where: { $0.path == app.url.path }) {
+        if appRemoved {
             apps.removeAll { $0.id == app.id }
-            selectedID = nil
-            leftovers = []
-            leftoverSelection = []
+            if selectedID == app.id {
+                selectedID = nil
+                leftovers = []
+                leftoverSelection = []
+            }
         }
     }
 }

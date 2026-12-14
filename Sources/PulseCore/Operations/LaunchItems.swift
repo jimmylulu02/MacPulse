@@ -45,12 +45,40 @@ enum LaunchItems {
 
     static func removeUserAgent(_ item: LaunchItem) async throws {
         guard item.scope == .userAgent else { throw RemovalError.notUserAgent }
-        let command = SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", "gui/\(getuid())/\(item.label)"])
-        _ = await command.run()
+        // 配置文件必须真的在当前用户的 ~/Library/LaunchAgents 里（解析符号链接后）。
+        let agents = canonicalPath(FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true))
+        guard canonicalPath(item.plistURL.deletingLastPathComponent()) == agents else {
+            throw RemovalError.notUserAgent
+        }
+        // 只有正在运行的服务确实是从这个文件加载的才停止它；
+        // 同一个 Label 也可能来自 /Library/LaunchAgents，那就不去动它。
+        let service = "gui/\(getuid())/\(item.label)"
+        let printed = await SystemCommand(executable: "/bin/launchctl", arguments: ["print", service]).run()
+        if printed.succeeded, let loaded = loadedPlistPath(fromLaunchctlPrint: printed.output),
+           canonicalPath(URL(fileURLWithPath: loaded)) == canonicalPath(item.plistURL) {
+            _ = await SystemCommand(executable: "/bin/launchctl", arguments: ["bootout", service]).run()
+        }
         let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
         if let failure = result.failures.first {
             throw RemovalError.failed(failure.reason)
         }
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// 从 `launchctl print` 的输出里取出服务的配置文件路径（形如「\tpath = /Users/…/x.plist」的第一行）。
+    static func loadedPlistPath(fromLaunchctlPrint output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("path = ") {
+                let path = String(trimmed.dropFirst("path = ".count))
+                return path.isEmpty ? nil : path
+            }
+        }
+        return nil
     }
 
     private static func load(plist: URL, scope: LaunchItemScope) -> LaunchItem? {

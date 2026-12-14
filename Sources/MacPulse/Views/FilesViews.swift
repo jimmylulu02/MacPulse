@@ -51,22 +51,26 @@ struct LargeFilesView: View {
                 ToolbarSpacer(.fixed)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        if prefs.removalChoice == .delete { ui.largeConfirmDelete = true }
-                        else { Task { await large.remove(large.selectedFiles, choice: prefs.removalChoice) } }
+                        let targets = large.selectedFiles
+                        if prefs.removalChoice == .delete { large.pendingDelete = targets; ui.largeConfirmDelete = true }
+                        else { Task { await large.remove(targets, choice: prefs.removalChoice) } }
                     } label: {
                         Text(removeTitle).monospacedDigit()
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(large.selection.isEmpty)
+                    .disabled(large.selectedFiles.isEmpty || large.removing)
                 }
             }
         }
-        .confirmationDialog(L("永久删除选中的 \(large.selection.count) 个文件？", "Delete \(large.selection.count) files permanently?"),
+        .confirmationDialog(L("永久删除 \(large.pendingDelete.count) 个文件（\(Fmt.bytes(large.pendingDelete.reduce(0) { $0 + $1.size }))）？",
+                              "Delete \(large.pendingDelete.count) files (\(Fmt.bytes(large.pendingDelete.reduce(0) { $0 + $1.size }))) permanently?"),
                             isPresented: Bindable(ui).largeConfirmDelete) {
             Button(L("删除", "Delete"), role: .destructive) {
-                Task { await large.remove(large.selectedFiles, choice: prefs.removalChoice) }
+                let targets = large.pendingDelete
+                large.pendingDelete = []
+                Task { await large.remove(targets, choice: .delete) }
             }
-            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("取消", "Cancel"), role: .cancel) { large.pendingDelete = [] }
         } message: {
             Text(L("删除后无法恢复。", "This can’t be undone."))
         }
@@ -128,10 +132,11 @@ struct LargeFilesView: View {
         .contextMenu(forSelectionType: String.self) { ids in
             let targets = large.files.filter { ids.contains($0.id) }
             Button(L("在访达中显示", "Show in Finder")) { Finder.reveal(targets.map(\.url)) }
-            Button(prefs.removalChoice == .trash ? L("移到废纸篓", "Move to Trash") : L("删除", "Delete")) {
-                if prefs.removalChoice == .delete { large.selection = ids; ui.largeConfirmDelete = true }
+            Button(prefs.removalChoice == .trash ? L("移到废纸篓", "Move to Trash") : L("删除…", "Delete…")) {
+                if prefs.removalChoice == .delete { large.pendingDelete = targets; ui.largeConfirmDelete = true }
                 else { Task { await large.remove(targets, choice: prefs.removalChoice) } }
             }
+            .disabled(large.removing)
         } primaryAction: { ids in
             Finder.reveal(large.files.filter { ids.contains($0.id) }.map(\.url))
         }

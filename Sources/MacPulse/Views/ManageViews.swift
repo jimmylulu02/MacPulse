@@ -37,14 +37,11 @@ struct UninstallerView: View {
             }
         }
         .task { if !apps.loaded { await apps.load() } }
-        .alert(L("先退出「\(apps.selectedApp?.name ?? "")」？", "Quit “\(apps.selectedApp?.name ?? "")” first?"), isPresented: Bindable(model.ui).uninstallConfirmQuit) {
+        .alert(L("先退出「\(apps.pending?.app.name ?? "")」？", "Quit “\(apps.pending?.app.name ?? "")” first?"), isPresented: Bindable(model.ui).uninstallConfirmQuit) {
             Button(L("退出并卸载", "Quit and Uninstall")) {
-                guard let app = apps.selectedApp else { return }
-                Task {
-                    if await apps.quit(app) { await apps.uninstall(app) }
-                }
+                if let job = apps.pending { Task { await apps.run(job) } }
             }
-            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("取消", "Cancel"), role: .cancel) { apps.pending = nil }
         } message: {
             Text(L("这个应用正在运行，卸载前需要退出。未保存的内容可能会丢失。", "The app is running and needs to quit first. Unsaved work may be lost."))
         }
@@ -123,6 +120,9 @@ struct UninstallerView: View {
                                         if item.matchedByName {
                                             Text(L("按名称匹配，请确认", "Matched by name — check it"))
                                                 .font(.caption).foregroundStyle(.orange)
+                                        } else if !UninstallerModel.isExclusive(item, to: app) {
+                                            Text(L("可能是相关组件，请确认", "Possibly a related component — check it"))
+                                                .font(.caption).foregroundStyle(.orange)
                                         }
                                     }
                                     Text(Fmt.path(item.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -137,13 +137,20 @@ struct UninstallerView: View {
                         Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([app.url]) }
                         Spacer()
                         Button(role: .destructive) {
-                            if !apps.runningInstances(of: app).isEmpty { confirmQuit = true }
-                            else { Task { await apps.uninstall(app) } }
+                            guard let job = apps.prepareUninstall() else { return }
+                            if !apps.runningInstances(of: job.app).isEmpty { confirmQuit = true }
+                            else { Task { await apps.run(job) } }
                         } label: {
-                            Text(L("卸载", "Uninstall"))
+                            Text(apps.uninstalling ? L("正在卸载…", "Uninstalling…") : L("卸载", "Uninstall"))
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(apps.loadingLeftovers)
+                        .disabled(apps.loadingLeftovers || apps.uninstalling)
+                    }
+                    if let name = apps.quitFailedAppName {
+                        Label(L("「\(name)」没有退出，卸载没有执行。请先在应用里保存并退出，再试一次。",
+                                "“\(name)” didn’t quit, so nothing was removed. Save your work and quit it, then try again."),
+                              systemImage: Tone.warning.symbol)
+                            .foregroundStyle(.orange)
                     }
                     if let r = apps.lastRemoval, !r.failures.isEmpty {
                         RemovalBanner(result: r) { apps.lastRemoval = nil }

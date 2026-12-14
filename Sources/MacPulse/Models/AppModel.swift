@@ -87,6 +87,7 @@ final class UIState {
     var maintenanceExpandedOutput: Set<MaintenanceTask> = []
     var launchAtLogin = false
     var loginError: String?
+    var forceQuitPending: ProcessSample?
 }
 
 @MainActor
@@ -148,19 +149,68 @@ final class AppModel {
     }
 
     /// 立即采样一次（打开窗口或面板时调用，不用等下一个周期）。
+    /// 同一时间只跑一次；跑的过程中又有人要（比如改了排序），结束后再补一次，旧结果不会盖掉新的。
     func sampleNow() async {
-        lastSample = Date()
-        let monitor = self.monitor
-        let wantProcesses = panelVisible || (mainWindowVisible && (selection == .monitor || selection == .overview))
-        let sort = processSort
-        let result = await Task.detached(priority: .utility) { () -> (SystemSnapshot, [ProcessSample]?) in
-            let snap = monitor.sample()
-            let procs = wantProcesses ? monitor.topProcesses(limit: 60, sortBy: sort) : nil
-            return (snap, procs)
-        }.value
-        snapshot = result.0
-        if let procs = result.1 { processes = procs }
-        appendHistory(result.0)
+        if sampling { resampleRequested = true; return }
+        sampling = true
+        defer { sampling = false }
+        repeat {
+            resampleRequested = false
+            lastSample = Date()
+            let monitor = self.monitor
+            let windowWantsProcesses = mainWindowVisible && (selection == .monitor || selection == .overview)
+            let wantProcesses = windowWantsProcesses || panelVisible
+            // 菜单栏面板永远显示 CPU 前三；主窗口按内存排时单独再取一份按 CPU 的
+            let sort = windowWantsProcesses ? processSort : .cpu
+            let wantPanelCPU = panelVisible && sort != .cpu
+            let result = await Task.detached(priority: .utility) { () -> (SystemSnapshot, [ProcessSample]?, [ProcessSample]?) in
+                let snap = monitor.sample()
+                let procs = wantProcesses ? monitor.topProcesses(limit: 60, sortBy: sort) : nil
+                let panel = wantPanelCPU ? monitor.topProcesses(limit: 3, sortBy: .cpu) : nil
+                return (snap, procs, panel)
+            }.value
+            snapshot = result.0
+            if let procs = result.1 { processes = procs }
+            if let procs = result.1, sort == .cpu { panelProcesses = Array(procs.prefix(3)) }
+            if let panel = result.2 { panelProcesses = panel }
+            appendHistory(result.0)
+        } while resampleRequested
+    }
+
+    private var sampling = false
+    private var resampleRequested = false
+    /// 菜单栏面板用：CPU 占用最高的三个进程。
+    var panelProcesses: [ProcessSample] = []
+
+    // MARK: 结束进程
+
+    /// 进程还是列表里那一个吗（防止 pid 被新进程复用）。
+    private func stillSameProcess(_ p: ProcessSample) -> Bool {
+        guard let expected = p.executablePath else { return true }
+        var buf = [CChar](repeating: 0, count: 4096)
+        let n = proc_pidpath(p.pid, &buf, UInt32(buf.count))
+        guard n > 0 else { return false }
+        return String(cString: buf) == expected
+    }
+
+    /// 请进程退出。图形界面的应用走正常退出（会提示保存未存的内容）；后台进程发 SIGTERM。
+    @discardableResult
+    func quitProcess(_ p: ProcessSample) -> Bool {
+        guard stillSameProcess(p) else { return false }
+        if let app = NSRunningApplication(processIdentifier: p.pid), app.activationPolicy != .prohibited {
+            return app.terminate()
+        }
+        return ProcessControl.terminate(pid: p.pid, force: false)
+    }
+
+    /// 强制退出：不保存，立即结束。调用前界面要先确认。
+    @discardableResult
+    func forceQuitProcess(_ p: ProcessSample) -> Bool {
+        guard stillSameProcess(p) else { return false }
+        if let app = NSRunningApplication(processIdentifier: p.pid), app.activationPolicy != .prohibited {
+            return app.forceTerminate()
+        }
+        return ProcessControl.terminate(pid: p.pid, force: true)
     }
 
     private func appendHistory(_ s: SystemSnapshot) {
