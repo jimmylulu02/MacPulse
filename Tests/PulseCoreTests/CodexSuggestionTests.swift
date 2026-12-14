@@ -120,9 +120,17 @@ private func removeFolder(_ dir: URL) {
     try withDrill.write(to: bad)
     let good = dir.appendingPathComponent("without-drill")
     try Data(filler.utf8).write(to: good)
+    // 调试用的「动画放慢」开关也不能进正式版
+    var withSlowMotion = Data([0, 1, 2])
+    withSlowMotion.append(Data("MACPULSE_SLOW_MOTION".utf8))
+    withSlowMotion.append(contentsOf: [0])
+    withSlowMotion.append(Data(filler.utf8))
+    let slow = dir.appendingPathComponent("with-slow-motion")
+    try withSlowMotion.write(to: slow)
 
     for locale in ["C", "en_US.UTF-8", "zh_CN.UTF-8"] {
         #expect(try run(bad.path, locale: locale) == 1, "\(locale)")
+        #expect(try run(slow.path, locale: locale) == 1, "\(locale)")
         #expect(try run(good.path, locale: locale) == 0, "\(locale)")
         #expect(try run(dir.appendingPathComponent("missing").path, locale: locale) == 2, "\(locale)")
     }

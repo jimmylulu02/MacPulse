@@ -11,9 +11,10 @@ struct AIQuotaList: View {
     var body: some View {
         // 每 30 秒重画一次，让「x 分钟后重置」「x 分钟前的数据」跟着走
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                // 每家一张毛玻璃卡片，和面板首页一样
                 ForEach(AIProvider.allCases) { provider in
-                    providerSection(provider, now: context.date)
+                    providerSection(provider, now: context.date).panelCard()
                 }
                 HStack {
                     Text(ai.lastRefresh.map { L("查询于 \(Fmt.time($0))", "Checked at \(Fmt.time($0))") } ?? "")
@@ -99,24 +100,30 @@ struct AIQuotaList: View {
 
 struct SpeedTestCompact: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var openMain: () -> Void
     private var speed: SpeedTestModel { model.speed }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if speed.running {
-                SpeedTestProgress(startedAt: speed.startedAt)
-            } else if let r = speed.latest {
-                SpeedTestNumbers(result: r, compact: true)
-            } else {
-                Text(L("测一下当前网络的下载、上传速度和延迟。大约 15 秒，会用掉几百 MB 流量。",
-                       "Measure your current download and upload speed and latency. Takes about 15 seconds and uses a few hundred MB of data."))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            // 结果（或进度、说明）放在一张毛玻璃卡片上；开始、结束测速时内容淡入淡出
+            VStack(alignment: .leading, spacing: 10) {
+                if speed.running {
+                    SpeedTestProgress(startedAt: speed.startedAt).transition(.opacity)
+                } else if let r = speed.latest {
+                    SpeedTestNumbers(result: r, compact: true).transition(.opacity)
+                } else {
+                    Text(L("测一下当前网络的下载、上传速度和延迟。大约 15 秒，会用掉几百 MB 流量。",
+                           "Measure your current download and upload speed and latency. Takes about 15 seconds and uses a few hundred MB of data."))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let err = speed.errorMessage {
+                    Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange).font(.callout)
+                }
             }
-            if let err = speed.errorMessage {
-                Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange).font(.callout)
-            }
+            .panelCard()
+            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: speed.running)
             SpeedTestRoutePicker()
             HStack(spacing: 8) {
                 Button {

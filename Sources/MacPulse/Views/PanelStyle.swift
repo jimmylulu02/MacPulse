@@ -1,20 +1,5 @@
 import SwiftUI
 
-/// 菜单栏面板的背景样式。样稿阶段用偏好设置切换，挑定后只留一种：
-/// defaults write com.macpulse.app panelGlassStyle system|frosted|cards
-enum PanelGlassStyle: String {
-    /// 系统默认的面板背景，只有按钮是玻璃
-    case system
-    /// 整块面板换成更通透的毛玻璃（能看到后面的桌面）
-    case frosted
-    /// 每一段内容放在一张毛玻璃卡片上（像控制中心的模块）
-    case cards
-
-    static var current: PanelGlassStyle {
-        PanelGlassStyle(rawValue: UserDefaults.standard.string(forKey: "panelGlassStyle") ?? "") ?? .system
-    }
-}
-
 /// 面板的动效：都很短，只跟着数据变化和用户的操作走，打开面板本身不做动画（每天要开很多次）。
 /// 打开「减弱动态效果」时换页只剩淡入淡出，数字和进度条直接变。
 enum PanelMotion {
@@ -41,16 +26,22 @@ enum PanelMotion {
     }
 }
 
-/// 「通透」样式：把面板窗口的背景换成超薄材质；打开「降低透明度」时保持系统默认（不透明）。
-struct PanelWindowBackground: ViewModifier {
-    let style: PanelGlassStyle
-    let reduceTransparency: Bool
+/// 面板里的一段内容放在一张圆角毛玻璃卡片上（像控制中心的模块）。
+/// 卡片属于内容层，按 HIG 用系统标准材质，不用 Liquid Glass（玻璃只留给按钮）；
+/// 打开「降低透明度」时换成不透明的底色。
+struct PanelCard: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        if style == .frosted && !reduceTransparency {
-            content.containerBackground(.ultraThinMaterial, for: .window)
-        } else {
-            content
-        }
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.regularMaterial),
+                        in: .rect(cornerRadius: 16, style: .continuous))
     }
+}
+
+extension View {
+    func panelCard() -> some View { modifier(PanelCard()) }
 }

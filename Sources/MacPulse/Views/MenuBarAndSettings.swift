@@ -11,11 +11,8 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     /// 换页时，「AI 额度」「测速」两个玻璃按钮变形成子页左上角的返回按钮（同一个 glassEffectID）。
     @Namespace private var glass
-
-    private let style = PanelGlassStyle.current
 
     var body: some View {
         // 同一个容器里的玻璃一起渲染，带同一 ID 的玻璃在换页时变形过去。
@@ -41,7 +38,6 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 320)
-        .modifier(PanelWindowBackground(style: style, reduceTransparency: reduceTransparency))
         .onAppear {
             model.panelVisible = true
             Task { await model.sampleNow() }
@@ -165,28 +161,12 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// 段与段之间：卡片样式用留白，其他样式用分隔线。
-    @ViewBuilder private var sectionBreak: some View {
-        if style == .cards {
-            Color.clear.frame(height: 10)
-        } else {
-            Divider().padding(.vertical, 8)
-        }
-    }
+    /// 段与段之间的留白（每段在自己的卡片上，不再用分隔线）。
+    private var sectionBreak: some View { Color.clear.frame(height: 10) }
 
-    /// 卡片样式：一段内容放在一张圆角毛玻璃卡片上（内容层用标准材质，不用 Liquid Glass）；
-    /// 打开「降低透明度」时换成不透明的底色。其他样式原样返回。
-    @ViewBuilder private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if style == .cards {
-            content()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.regularMaterial),
-                            in: .rect(cornerRadius: 16, style: .continuous))
-        } else {
-            content()
-        }
+    /// 一段内容放在一张毛玻璃卡片上。
+    private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content().panelCard()
     }
 
     /// 网络：标题行右边一个小的「测速」按钮；下面一行是实时速率；测过的话，再下面一行小字显示上次测速结果。
@@ -219,7 +199,7 @@ struct MenuBarPanel: View {
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
         }
-        .padding(.bottom, style == .cards ? 0 : 2)
+
     }
 
     private var header: some View {
