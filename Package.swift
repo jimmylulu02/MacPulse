@@ -16,6 +16,7 @@ let package = Package(
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreServices"),
                 .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
             ]
         ),
         // 界面：SwiftUI 应用 + 菜单栏。

@@ -3,8 +3,6 @@
 // 这个文件里的 public 类型、属性、方法签名是界面层依赖的契约：
 // - 不改名、不删、不改参数和返回类型；
 // - 可以新增 public 成员（只增不改），可以新增任意 internal/private 代码和文件；
-// - 标了 `TODO(core)` 的方法体是占位，需要换成真实实现（实现可以挪到别的文件，
-//   但签名必须保持一致）。
 //
 // 单位约定：字节一律 UInt64；比例一律 0...1 的 Double；温度为摄氏度；时间为秒。
 
@@ -201,22 +199,25 @@ public struct ProcessSample: Sendable, Equatable, Identifiable {
 /// 有状态的采样器。界面每 1~2 秒调用一次 `sample()`；CPU 占用、网速等速率由相邻两次调用的差值算出，
 /// 第一次调用时速率为 0。可以从任意线程调用（内部加锁）。
 public final class SystemMonitor: @unchecked Sendable {
+    private let sampler = SystemSampler()
+    private let processes = ProcessSampler()
+
     public init() {}
 
     /// 机器静态信息。可缓存。
     public func systemInfo() -> SystemInfo {
-        fatalError("TODO(core)")
+        SystemSampler.systemInfo
     }
 
     /// 采一次全量状态。要求单次调用 < 50ms（不能在这里跑外部命令）。
     public func sample() -> SystemSnapshot {
-        fatalError("TODO(core)")
+        sampler.sample()
     }
 
     /// 占用最高的进程。cpuPercent 由与上一次 topProcesses 调用的差值算出（第一次为 0 或用累计值估算均可）。
     /// 要求单次调用 < 300ms。
     public func topProcesses(limit: Int, sortBy: ProcessSort) -> [ProcessSample] {
-        fatalError("TODO(core)")
+        processes.topProcesses(limit: limit, sortBy: sortBy)
     }
 }
 
@@ -224,7 +225,7 @@ public enum ProcessControl {
     /// 结束进程：force=false 发 SIGTERM，true 发 SIGKILL。
     /// 拒绝 pid <= 1、本进程，以及不属于当前用户的进程；成功发送信号返回 true。
     public static func terminate(pid: Int32, force: Bool) -> Bool {
-        fatalError("TODO(core)")
+        ProcessSampler.terminate(pid: pid, force: force)
     }
 }
 
@@ -337,7 +338,8 @@ public final class JunkScanner: Sendable {
     /// 扫描指定类别。读不到的路径记进 issues，不抛错。支持 Task 取消（取消时返回已扫到的部分）。
     public func scan(categories: Set<JunkCategory> = Set(JunkCategory.allCases),
                      progress: ProgressHandler? = nil) async -> JunkScanResult {
-        fatalError("TODO(core)")
+        var scanner = JunkScan(home: home, progress: progress)
+        return scanner.scan(categories: categories)
     }
 }
 
@@ -370,14 +372,14 @@ public struct RemovalResult: Sendable {
 public enum Cleaner {
     /// 判断一个路径能不能删。规则见 Codex 任务说明（保护名单 + 允许范围），被拒时返回中文原因。
     public static func refusalReason(for url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
-        fatalError("TODO(core)")
+        CleanerImplementation.refusalReason(for: url, home: home)
     }
 
     /// 逐个删除；被 refusalReason 拒绝的进 failures，不删。
     /// 每次调用把结果追加写入 ~/Library/Logs/MacPulse/removals.log（时间、模式、路径、大小、成败）。
     public static func remove(_ urls: [URL], mode: RemovalMode,
                               home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> RemovalResult {
-        fatalError("TODO(core)")
+        CleanerImplementation.remove(urls, mode: mode, home: home)
     }
 }
 
@@ -431,7 +433,7 @@ public final class LargeFileScanner: Sendable {
 
     /// 结果按 size 从大到小。支持 Task 取消。
     public func scan(progress: ProgressHandler? = nil) async -> [LargeFile] {
-        fatalError("TODO(core)")
+        LargeFileScan.scan(roots: roots, minimumSize: minimumSize, excluded: excluded, progress: progress)
     }
 }
 
@@ -454,16 +456,18 @@ public struct FolderNode: Sendable, Identifiable, Hashable {
 
 /// 保留一份「目录 -> 大小」缓存：对一个已扫描过的目录的子目录再调用 analyze，应在 1 秒内返回。
 public final class SpaceAnalyzer: @unchecked Sendable {
+    private let analysis = SpaceAnalysis()
+
     public init() {}
 
     /// 计算 url 下每个直接子项的递归大小，返回展开一层的节点。支持 Task 取消。
     public func analyze(_ url: URL, progress: ProgressHandler? = nil) async -> FolderNode {
-        fatalError("TODO(core)")
+        analysis.analyze(url, progress: progress)
     }
 
     /// 删除文件后让缓存失效（url 及其所有上级目录）。
     public func invalidate(_ url: URL) {
-        fatalError("TODO(core)")
+        analysis.invalidate(url)
     }
 }
 
@@ -512,14 +516,14 @@ public final class AppInventory: Sendable {
 
     /// 列出可卸载的应用（排除 com.apple.* 和 /System 下的应用），按名字排序。支持 Task 取消。
     public func listApps(progress: ProgressHandler? = nil) async -> [InstalledApp] {
-        fatalError("TODO(core)")
+        AppInventoryScan.listApps(in: applicationDirectories, progress: progress)
     }
 
     /// 找这个应用在 libraryRoot 下留下的文件。主要按 bundle id 精确匹配（以及 bundle id + "." 开头的变体）；
     /// 另在 Application Support / Caches / Logs 里按应用名「完全相同」匹配，并标 matchedByName = true。
     /// 不做模糊匹配，宁可漏不可错。按 size 从大到小。
     public func leftovers(for app: InstalledApp) async -> [AppLeftover] {
-        fatalError("TODO(core)")
+        AppInventoryScan.leftovers(for: app, library: libraryRoot)
     }
 }
 
@@ -586,12 +590,12 @@ public enum LaunchItemScanner {
     /// 读三个目录下的 plist。`home` 可注入（测试用）；`includeGlobal` 为 false 时只读用户目录。
     public static func scan(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                             includeGlobal: Bool = true) async -> [LaunchItem] {
-        fatalError("TODO(core)")
+        LaunchItems.scan(home: home, includeGlobal: includeGlobal)
     }
 
     /// 只允许 userAgent：先 `launchctl bootout gui/<uid>/<label>`（失败可忽略），再把 plist 移到废纸篓。
     public static func removeUserAgent(_ item: LaunchItem) async throws {
-        fatalError("TODO(core)")
+        try await LaunchItems.removeUserAgent(item)
     }
 }
 
@@ -615,7 +619,7 @@ public struct SecurityStatus: Sendable, Equatable {
 public enum SecurityAuditor {
     /// 跑只读命令，不需要管理员权限；单个命令超时 5 秒按 nil 处理。
     public static func check() async -> SecurityStatus {
-        fatalError("TODO(core)")
+        await SecurityChecks.check(home: FileManager.default.homeDirectoryForCurrentUser)
     }
 }
 
@@ -674,6 +678,6 @@ public enum MaintenanceRunner {
     /// 需要管理员的任务用 `osascript -e 'do shell script "…" with administrator privileges'`，
     /// 由系统弹出密码框；本应用不接触密码。
     public static func run(_ task: MaintenanceTask) async -> MaintenanceOutcome {
-        fatalError("TODO(core)")
+        await MaintenanceCommands.run(task)
     }
 }
