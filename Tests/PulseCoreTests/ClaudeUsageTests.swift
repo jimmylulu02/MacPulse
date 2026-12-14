@@ -69,3 +69,13 @@ func liveQuotaReaders() async throws {
     #expect(SpeedTest.failureMessage(errorCode: -1009) == tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now"))
     #expect(SpeedTest.failureMessage(errorCode: -42).contains("-42"))
 }
+
+/// 手动检查：MP_LIVE_WIFI=1 swift test --filter liveWiFiSpeedTest 只走 Wi-Fi 测一次，打印结果或出错文案。
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MP_LIVE_WIFI"] != nil))
+func liveWiFiSpeedTest() async {
+    guard let name = WiFiInfo.current()?.interfaceName else { print("LIVE no wifi"); return }
+    switch await SpeedTest.run(maxSeconds: 5, interface: name) {
+    case .success(let r): print("LIVE wifi ok: \(r.downloadBitsPerSecond) / \(r.uploadBitsPerSecond) via \(r.interfaceName ?? "-")")
+    case .failure(let e): print("LIVE wifi failed: \(e)")
+    }
+}
