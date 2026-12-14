@@ -10,22 +10,38 @@ struct MenuBarPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// 换页时，「AI 额度」「测速」两个玻璃按钮变形成子页左上角的返回按钮（同一个 glassEffectID）。
+    @Namespace private var glass
+
+    private let style = PanelGlassStyle.current
 
     var body: some View {
-        Group {
-            switch model.panelPage {
-            case .status: statusPage
-            case .ai: subpage(L("AI 额度", "AI Quota")) { AIQuotaList() }
-            case .speed: subpage(L("网速测试", "Speed Test")) {
-                SpeedTestCompact {
-                    showMain()
-                    model.selection = .speedTest
+        // 同一个容器里的玻璃一起渲染，带同一 ID 的玻璃在换页时变形过去。
+        // spacing 小于按钮之间的距离，平时相邻的按钮不会粘在一起。
+        GlassEffectContainer(spacing: 2) {
+            ZStack(alignment: .top) {
+                switch model.panelPage {
+                case .status:
+                    statusPage.transition(pageTransition(from: .leading))
+                case .ai:
+                    subpage(L("AI 额度", "AI Quota"), glassID: .ai) { AIQuotaList() }
+                        .transition(pageTransition(from: .trailing))
+                case .speed:
+                    subpage(L("网速测试", "Speed Test"), glassID: .speed) {
+                        SpeedTestCompact {
+                            showMain()
+                            model.selection = .speedTest
+                        }
+                    }
+                    .transition(pageTransition(from: .trailing))
                 }
-            }
             }
         }
         .padding(14)
         .frame(width: 320)
+        .modifier(PanelWindowBackground(style: style, reduceTransparency: reduceTransparency))
         .onAppear {
             model.panelVisible = true
             Task { await model.sampleNow() }
@@ -36,21 +52,36 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// 面板里的子页：左上角返回。
-    private func subpage<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    /// 换页：新页从行进方向移进来 8 点并淡入；旧页很快淡出（退出比进入短），两页的文字不会叠在一起太久。
+    /// 减弱动态效果时只淡入淡出。
+    private func pageTransition(from edge: HorizontalEdge) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(insertion: .opacity.combined(with: .offset(x: edge == .leading ? -8 : 8)),
+                           removal: .opacity.animation(PanelMotion.exit))
+    }
+
+    private func go(_ page: AppModel.PanelPage) {
+        withAnimation(PanelMotion.page(reduceMotion: reduceMotion)) { model.panelPage = page }
+    }
+
+    /// 面板里的子页：左上角一个圆形玻璃返回按钮（由首页对应的按钮变形而来）。
+    private func subpage<Content: View>(_ title: String, glassID: AppModel.PanelPage,
+                                        @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button {
-                    model.panelPage = .status
+                    go(.status)
                 } label: {
-                    Image(systemName: "chevron.left")
+                    Image(systemName: "chevron.left").fontWeight(.semibold).frame(width: 16, height: 16)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .glassEffectID(glassID, in: glass)
                 .accessibilityLabel(L("返回", "Back"))
                 Text(title).font(.headline)
                 Spacer()
             }
-            Divider().padding(.vertical, 8)
+            sectionBreak
             content()
         }
     }
@@ -70,43 +101,53 @@ struct MenuBarPanel: View {
                 } label: {
                     Label(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"),
                           systemImage: "sparkle.magnifyingglass")
+                        .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.smartScan == .running)
                 Button {
-                    model.panelPage = .ai
+                    go(.ai)
                 } label: {
                     Label(L("AI 额度", "AI Quota"), systemImage: "sparkles").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
+                .glassEffectID(AppModel.PanelPage.ai, in: glass)
             }
             .controlSize(.large)
             .buttonBorderShape(Self.buttonShape)
             .padding(.top, 10)
-            Divider().padding(.vertical, 10)
+            sectionBreak
             if let s = model.snapshot {
-                // Grid：标签列按最长的标签自动定宽，英文的 Memory、Battery 不会被截断
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 0) {
-                    meter(L("CPU", "CPU"), s.cpu.total)
-                    // GPU 也是占用率，和 CPU 放在一起（读不到时不显示）
-                    if let g = s.gpu.utilization { meter("GPU", g) }
-                    meter(L("内存", "Memory"), model.memoryFraction, tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1))
-                    meter(L("磁盘", "Disk"), model.diskFraction, tone: Tone.load(model.diskFraction, warn: 0.85, critical: 0.95))
-                    if let b = s.battery {
-                        meter(L("电池", "Battery"), b.level, tone: b.level < 0.1 ? .critical : b.level < 0.2 ? .warning : .ok)
+                section {
+                    // Grid：标签列按最长的标签自动定宽，英文的 Memory、Battery 不会被截断
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 0) {
+                        meter(L("CPU", "CPU"), s.cpu.total)
+                        // GPU 也是占用率，和 CPU 放在一起（读不到时不显示）
+                        if let g = s.gpu.utilization { meter("GPU", g) }
+                        meter(L("内存", "Memory"), model.memoryFraction, tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1))
+                        meter(L("磁盘", "Disk"), model.diskFraction, tone: Tone.load(model.diskFraction, warn: 0.85, critical: 0.95))
+                        if let b = s.battery {
+                            meter(L("电池", "Battery"), b.level, tone: b.level < 0.1 ? .critical : b.level < 0.2 ? .warning : .ok)
+                        }
                     }
                 }
                 // 网络单独一段，只放网络相关的内容
-                Divider().padding(.vertical, 8)
-                network(s.network)
-                Divider().padding(.vertical, 8)
-                Text(L("CPU 占用最高", "Top CPU"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 2)
-                ForEach(model.panelProcesses) { p in
-                    pair(p.name, Fmt.cpu(p.cpuPercent), primaryKey: true)
+                sectionBreak
+                section { network(s.network) }
+                sectionBreak
+                section {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(L("CPU 占用最高", "Top CPU"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.bottom, 2)
+                        ForEach(model.panelProcesses) { p in
+                            pair(p.name, Fmt.cpu(p.cpuPercent), primaryKey: true)
+                        }
+                    }
+                    // 排名变化时各行滑到新位置，不是一下子跳
+                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: model.panelProcesses.map(\.id))
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -124,6 +165,30 @@ struct MenuBarPanel: View {
         }
     }
 
+    /// 段与段之间：卡片样式用留白，其他样式用分隔线。
+    @ViewBuilder private var sectionBreak: some View {
+        if style == .cards {
+            Color.clear.frame(height: 10)
+        } else {
+            Divider().padding(.vertical, 8)
+        }
+    }
+
+    /// 卡片样式：一段内容放在一张圆角毛玻璃卡片上（内容层用标准材质，不用 Liquid Glass）；
+    /// 打开「降低透明度」时换成不透明的底色。其他样式原样返回。
+    @ViewBuilder private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if style == .cards {
+            content()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.regularMaterial),
+                            in: .rect(cornerRadius: 16, style: .continuous))
+        } else {
+            content()
+        }
+    }
+
     /// 网络：标题行右边一个小的「测速」按钮；下面一行是实时速率；测过的话，再下面一行小字显示上次测速结果。
     private func network(_ n: NetworkUsage) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -132,24 +197,29 @@ struct MenuBarPanel: View {
                     .foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
                 Button {
-                    model.panelPage = .speed
+                    go(.speed)
                 } label: {
                     Label(model.speed.running ? L("测速中…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
+                        .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion)
                         .font(.caption)
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
                 .buttonBorderShape(.capsule)
+                .glassEffectID(AppModel.PanelPage.speed, in: glass)
             }
             .frame(height: 24)
-            Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))").monospacedDigit()
+            Text("↓ \(Fmt.rate(n.downloadBytesPerSecond))   ↑ \(Fmt.rate(n.uploadBytesPerSecond))")
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n.downloadBytesPerSecond + n.uploadBytesPerSecond)
             if let r = model.speed.latest {
                 Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
                        "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
         }
-        .padding(.bottom, 2)
+        .padding(.bottom, style == .cards ? 0 : 2)
     }
 
     private var header: some View {
@@ -161,11 +231,16 @@ struct MenuBarPanel: View {
                       systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                     .font(.callout)
+                    // 状态变了（正常 ↔ 需要注意）时图标替换、文字淡入淡出
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n)
                 // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面。
                 // 第一次读数还没回来时先显示「—」占住这一行，读数到了下面的内容不会被往下推
                 let up = model.snapshot.map { Fmt.uptime($0.uptime) } ?? "—"
                 Text(L("已开机 \(up)", "Up \(up)"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    .contentTransition(.numericText())
+                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: up)
             }
             Spacer()
             Menu {
@@ -190,8 +265,12 @@ struct MenuBarPanel: View {
             Text(title).lineLimit(1).fixedSize()
             LevelBar(value: value, tone: tone)
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 44, alignment: .trailing)
+                // 数字按位滚动到新值
+                .contentTransition(.numericText(value: value))
         }
         .frame(height: 26)
+        // 新读数到了，进度条和数字一起平滑地变过去（减弱动态效果时直接变）
+        .animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
     }
 
     private func pair(_ key: String, _ value: String, primaryKey: Bool = false) -> some View {
@@ -199,6 +278,8 @@ struct MenuBarPanel: View {
             Text(key).foregroundStyle(primaryKey ? .primary : .secondary).lineLimit(1)
             Spacer()
             Text(value).monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
         }
         .frame(height: 22)
     }
