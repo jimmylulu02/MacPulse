@@ -38,9 +38,10 @@ public struct AIQuotaReader: Sendable {
         return .success(quota)
     }
 
-    /// Claude：数据来源待定。
+    /// Claude：用 Claude Code 存在钥匙串里的登录信息查 /usage 用的接口（见 ClaudeUsage）。
+    /// 第一次调用时 macOS 会问是否允许读取那条钥匙串项目。
     public func claude(now: Date = Date()) async -> Result<AIQuota, AIQuotaError> {
-        .failure(.noData)   // 待实现
+        await ClaudeUsage.fetch(now: now)
     }
 
     /// 解析 Codex 会话日志里的一行（含 "rate_limits"）。不是额度记录时返回 nil。

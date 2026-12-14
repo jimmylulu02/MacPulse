@@ -34,3 +34,19 @@ import Testing
     #expect(ClaudeUsage.parseCredentials(Data("{\"claudeAiOauth\":{\"accessToken\":\"\"}}".utf8)) == nil)
     #expect(ClaudeUsage.parseCredentials(Data("{}".utf8)) == nil)
 }
+
+/// 手动检查：MP_LIVE=1 swift test --filter liveQuotaReaders 读这台 Mac 上真实的 Codex 和 Gemini 额度（只读）。
+/// Claude 那项会弹钥匙串授权，不在这里跑。
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MP_LIVE"] != nil))
+func liveQuotaReaders() async throws {
+    let reader = AIQuotaReader()
+    for (name, result) in [("codex", await reader.codex()), ("gemini", await reader.gemini())] {
+        switch result {
+        case .success(let q):
+            print("LIVE \(name): " + q.windows.map { "\($0.kind.rawValue) \(Int(($0.remainingFraction * 100).rounded()))% left, resets \($0.resetsAt.map { "\($0)" } ?? "-")" }.joined(separator: "; ") + " plan=\(q.plan ?? "-") asOf=\(q.asOf)")
+        case .failure(let e):
+            print("LIVE \(name): \(e)")
+        }
+    }
+    if let w = WiFiInfo.current() { print("LIVE wifi: on=\(w.poweredOn) connected=\(w.connected) rssi=\(w.rssi.map(String.init) ?? "-") std=\(w.standard ?? "-")") }
+}

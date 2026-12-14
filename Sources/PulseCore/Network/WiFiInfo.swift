@@ -11,7 +11,9 @@ public enum WiFiInfo {
         let rssi = interface.rssiValue()
         let transmitRate = interface.transmitRate()
         let connected = poweredOn && mode != .modeNone && (rssi != 0 || transmitRate > 0)
-        let noise = connected ? interface.noiseMeasurement() : nil
+        // CoreWLAN 读不到时给 0；0 dBm 不是真实读数，当成没有
+        let noise = connected ? nonZero(interface.noiseMeasurement()) : nil
+        let measuredRSSI = connected ? nonZero(rssi) : nil
         let channel = connected ? interface.wlanChannel() : nil
 
         return WiFiStatus(
@@ -19,16 +21,18 @@ public enum WiFiInfo {
             poweredOn: poweredOn,
             connected: connected,
             ssid: interface.ssid(),
-            rssi: connected ? rssi : nil,
+            rssi: measuredRSSI,
             noise: noise,
             transmitRateMbps: connected ? transmitRate : nil,
             channel: channel?.channelNumber,
             band: channel.flatMap { bandName($0.channelBand) },
             channelWidthMHz: channel.flatMap { widthMHz($0.channelWidth) },
             standard: connected ? standardName(mode) : nil,
-            signal: connected ? signal(rssi: rssi, noise: noise) : nil
+            signal: measuredRSSI.map { signal(rssi: $0, noise: noise) }
         )
     }
+
+    private static func nonZero(_ value: Int) -> Int? { value == 0 ? nil : value }
 
     /// 按 RSSI 和信噪比给信号分级。
     public static func signal(rssi: Int, noise: Int?) -> WiFiSignal {
