@@ -121,7 +121,8 @@ public struct AIQuotaReader: Sendable {
     /// Process 启动前会把路径规范化（例如 /private/var/… 变成 /var/…，改走 / 下属于 root 的链接）。
     /// 真正启动的那个路径也要检查：各层安全，并且指向同一个目录。
     private static func launchPathIsSafe(for resolved: String, name: String, realDirectory: String) -> Bool {
-        let launchPath = (resolved as NSString).standardizingPath
+        // Process 用 URL(fileURLWithPath:) 拿路径再规范化：照它的做法算出真正启动的那个路径
+        let launchPath = (URL(fileURLWithPath: resolved).path as NSString).standardizingPath
         // 按字节比较：String 的 == 会把写法不同但「看起来一样」的 Unicode 当成相等
         guard !launchPath.utf8.elementsEqual(resolved.utf8) else { return true }
         let launchDirectory = parentDirectory(of: launchPath)
@@ -184,13 +185,15 @@ public struct AIQuotaReader: Sendable {
         }
     }
 
-    /// 所在的卷是本机磁盘，并且认文件的归属。「忽略此宗卷上的所有权」的外接盘、磁盘映像，
+    /// 所在的卷是本机磁盘、由 root 或自己挂载，并且认文件的归属。「忽略此宗卷上的所有权」的外接盘、磁盘映像，
     /// 以及网络共享上，看到的归属不能说明别人改不了它，按不安全处理。
     static func volumeHonoursOwnership(_ path: String) -> Bool {
         var info = statfs()
         guard statfs(path, &info) == 0 else { return false }
         let flags = UInt32(truncatingIfNeeded: info.f_flags)
+        // 别的账户挂载的卷（磁盘映像等），归属由那个账户说了算，还能随时卸下重挂
         return flags & UInt32(MNT_LOCAL) != 0 && flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0
+            && (info.f_owner == 0 || info.f_owner == getuid())
     }
 
     /// 扩展 ACL 里有没有「允许」条目给了其中任何一项权限。没有 ACL 算没有；读不出来按有处理。
@@ -368,7 +371,9 @@ public struct AIQuotaReader: Sendable {
     /// 这样即使 sessions 里有别的大目录，也不会先把遍历上限用光。
     static func newestFirst(_ names: [String]) -> [String] {
         func dated(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && $0.isNumber } }
-        return names.filter(dated).sorted(by: >) + names.filter { !dated($0) }.sorted(by: >)
+        // 数字按大小比：位数多的大，位数一样再按文字比（"10" 排在 "9" 前面）
+        let byNumber: (String, String) -> Bool = { $0.count != $1.count ? $0.count > $1.count : $0 > $1 }
+        return names.filter(dated).sorted(by: byNumber) + names.filter { !dated($0) }.sorted(by: >)
     }
 
     /// 只读普通文件：不跟随符号链接，遇到管道等特殊文件不会卡住。

@@ -106,7 +106,15 @@ struct SystemCommand: Equatable, Sendable {
             let now = DispatchTime.now()
             if running != nil {
                 if drainDeadline == nil, !process.isRunning { drainDeadline = now + 1 }
-                if let drainDeadline, now >= drainDeadline { break }
+                if let drainDeadline, now >= drainDeadline {
+                    // 收尾前把管道里已经有的再读一遍（不等），机器很忙时也不丢掉命令最后的输出
+                    while captured.count < captureLimit, poll(&event, 1, 0) > 0 {
+                        let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+                        guard count > 0 else { break }
+                        captured.append(contentsOf: buffer.prefix(min(count, captureLimit - captured.count)))
+                    }
+                    break
+                }
             }
             guard now < deadline else { return nil }
             let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds

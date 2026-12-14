@@ -13,6 +13,7 @@ private final class Counter: @unchecked Sendable {
     func add() { lock.withLock { count += 1 } }
 }
 
+@MainActor
 @Test func quitReplyIsSentOnlyOnce() {
     let sent = Counter()
     let reply = QuitReply { sent.add() }
@@ -67,4 +68,24 @@ private final class Counter: @unchecked Sendable {
     let result = LaunchItemOwnerResolver.disambiguated(owners, items: [a, b, c, d])
     let shown = [a, b, c, d].map { result[$0.id]?.fullName ?? "" }
     #expect(Set(shown).count == 4)
+}
+
+@MainActor
+@Test func beginShutdownCancelsARunningSpeedTestRightAway() async {
+    let cancelled = Counter()
+    let model = SpeedTestModel(defaults: UserDefaults(suiteName: "mp-quit-\(UUID().uuidString)")!,
+                               runner: { _, _ in
+                                   // 等到被取消为止（最多 10 秒）
+                                   for _ in 0..<1000 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+                                   if Task.isCancelled { cancelled.add() }
+                                   return .failure(.cancelled)
+                               },
+                               wifiReader: { nil })
+    model.start()
+    #expect(model.running)
+    model.beginShutdown()
+    for _ in 0..<300 where model.running { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(!model.running && cancelled.value == 1)
+    model.start()
+    #expect(!model.running)
 }

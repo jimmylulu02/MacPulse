@@ -226,7 +226,8 @@ private func realPath(_ path: String) throws -> String {
     // Process 会把开头的 /private 去掉（/var/folders/… 仍是同一个目录）
     let launchedAs = try String(contentsOf: marker, encoding: .utf8)
     let expected = try realPath(target.path) + "/agy"
-    #expect(launchedAs == (expected as NSString).standardizingPath)
+    // 按字节比（String 的 == 会忽略 Unicode 写法的差别）
+    #expect(launchedAs.utf8.elementsEqual((URL(fileURLWithPath: expected).path as NSString).standardizingPath.utf8))
     #expect(!launchedAs.contains(".gemini"))
     #expect(try realPath(launchedAs) == expected)
 }

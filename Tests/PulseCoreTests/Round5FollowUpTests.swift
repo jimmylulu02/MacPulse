@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import PulseCore
@@ -70,4 +71,23 @@ private func followUpHome() throws -> URL {
     #expect(WiFiInfo.positive(.infinity) == nil)
     #expect(WiFiInfo.positive(2e6) == nil)
     #expect(WiFiInfo.positive(0) == nil)
+}
+
+@Test func datedFolderNamesCompareAsNumbers() {
+    #expect(AIQuotaReader.newestFirst(["9", "10", "2026", "999"]) == ["2026", "999", "10", "9"])
+}
+
+@Test func negativeSpeedReadingsAreRejected() {
+    let negative = #"{"dl_throughput":-5,"ul_throughput":1000}"#
+    #expect(SpeedTest.parse(json: Data(negative.utf8), date: followUpNow) == nil)
+    let odd = #"{"dl_throughput":1000,"ul_throughput":1000,"base_rtt":-3,"responsiveness":-1}"#
+    let parsed = SpeedTest.parse(json: Data(odd.utf8), date: followUpNow)
+    #expect(parsed != nil && parsed?.idleLatencyMilliseconds == nil && parsed?.responsivenessRPM == nil)
+}
+
+@Test func homeVolumeIsMountedByRootOrTheUser() {
+    var info = statfs()
+    #expect(statfs(FileManager.default.homeDirectoryForCurrentUser.path, &info) == 0)
+    #expect(info.f_owner == 0 || info.f_owner == getuid())
+    #expect(AIQuotaReader.volumeHonoursOwnership(FileManager.default.homeDirectoryForCurrentUser.path))
 }

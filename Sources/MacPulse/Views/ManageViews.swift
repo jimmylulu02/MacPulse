@@ -252,6 +252,7 @@ struct LaunchItemsView: View {
                 Text(owner.name).fontWeight(.medium).lineLimit(1)
                 if !details.isEmpty {
                     Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 // 有风险或没能核实属于哪个应用时，写出它实际运行的程序
                 if LaunchItemOwnerResolver.showsProgramPath(item, owner: owner) {

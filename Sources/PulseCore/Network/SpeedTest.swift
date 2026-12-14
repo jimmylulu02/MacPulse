@@ -39,8 +39,8 @@ public enum SpeedTest {
     public static func parse(json: Data, date: Date) -> SpeedTestResult? {
         guard let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
               object["error_code"] == nil,
-              let download = number(object["dl_throughput"]),
-              let upload = number(object["ul_throughput"]) else { return nil }
+              let download = number(object["dl_throughput"]), download >= 0,
+              let upload = number(object["ul_throughput"]), upload >= 0 else { return nil }
 
         let other = object["other"] as? [String: Any]
         let counts = other?["interface-type"] as? [String: Any] ?? [:]
@@ -52,8 +52,8 @@ public enum SpeedTest {
         return SpeedTestResult(
             downloadBitsPerSecond: download,
             uploadBitsPerSecond: upload,
-            responsivenessRPM: number(object["responsiveness"]),
-            idleLatencyMilliseconds: number(object["base_rtt"]),
+            responsivenessRPM: number(object["responsiveness"]).flatMap { $0 >= 0 ? $0 : nil },
+            idleLatencyMilliseconds: number(object["base_rtt"]).flatMap { $0 >= 0 ? $0 : nil },
             interfaceName: object["interface_name"] as? String,
             connection: connection,
             date: date

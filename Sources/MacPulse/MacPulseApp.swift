@@ -53,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = AppModel.shared
             guard model.speed.running || !model.ai.loading.isEmpty else { return .terminateNow }
             model.ai.cancelAll()
+            // 当场取消：即使下面的主线程任务排不上（见保险路径），测速也已经在停
+            model.speed.beginShutdown()
             let reply = QuitReply { NSApp.reply(toApplicationShouldTerminate: true) }
             Task { @MainActor in
                 async let speed: Void = model.speed.stopAndWait(timeout: .seconds(3))
@@ -148,18 +150,18 @@ struct AppCommands: Commands {
 final class QuitReply: @unchecked Sendable {
     private let lock = NSLock()
     private var sent = false
-    private let send: () -> Void
+    private let send: @MainActor () -> Void
 
-    init(send: @escaping () -> Void) { self.send = send }
+    init(send: @escaping @MainActor () -> Void) { self.send = send }
 
-    /// 第一次调用时发出回复并返回 true，之后的调用什么都不做。
+    /// 第一次调用时发出回复并返回 true，之后的调用什么都不做。只能在主线程调用。
     @discardableResult
     func fire() -> Bool {
         let first = lock.withLock { () -> Bool in
             defer { sent = true }
             return !sent
         }
-        if first { send() }
+        if first { MainActor.assumeIsolated { send() } }
         return first
     }
 

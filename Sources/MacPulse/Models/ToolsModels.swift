@@ -238,6 +238,12 @@ final class SpeedTestModel {
     @ObservationIgnored private(set) var shuttingDown = false
 
     /// 退出时用：取消测速并等它收尾，但最多等 timeout，不会一直卡住。
+    /// 开始退出：不再开始新的测速，正在测的马上取消（取消回调会当场结束 networkQuality）。
+    func beginShutdown() {
+        shuttingDown = true
+        task?.cancel()
+    }
+
     func stopAndWait(timeout: Duration) async {
         // 开始退出后不再开始新的测速
         shuttingDown = true
