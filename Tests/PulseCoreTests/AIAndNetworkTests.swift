@@ -1,0 +1,273 @@
+import Foundation
+import Testing
+@testable import PulseCore
+
+private let quotaNow = Date(timeIntervalSince1970: 1_797_230_000)
+private let codexPrimaryReset = Date(timeIntervalSince1970: 1_797_248_046)
+private let codexWeeklyReset = Date(timeIntervalSince1970: 1_797_695_194)
+private let ordinaryCodexLine = #"{"type":"event_msg","payload":{"type":"task_complete"}}"#
+
+private func codexLine(usedPercent: Int = 44) -> String {
+    #"""
+    {"timestamp":"2026-12-14T08:59:03.512Z","ordinal":12,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{},"last_token_usage":{},"last_usage_includes_reasoning":true,"model_context_window":272000},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":\#(usedPercent),"window_minutes":300,"resets_at":1797248046},"secondary":{"used_percent":45.0,"window_minutes":10080,"resets_at":1797695194},"credits":{"has_credits":true,"unlimited":false,"balance":"727.59"},"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":null}}}
+    """#
+}
+
+private let geminiUsage = #"""
+    {
+      "conversation_id": "", "status": "SUCCESS", "response": "...", "duration_seconds": 0,
+      "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0},
+      "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+          {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+           "remaining_fraction": 0.8693323731422424, "reset_time": "2026-12-19T22:51:12Z"},
+          {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+           "remaining_fraction": 0.8216074109077454, "reset_time": "2026-12-14T07:36:27Z"}
+        ]},
+        {"name": "Claude and GPT models", "buckets": [
+          {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+          {"id": "3p-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}
+        ]}
+      ]}}
+    }
+    """#
+
+private let speedOutput = #"""
+    {"base_rtt":14.496543884277344,"dl_throughput":645865856,"ul_throughput":181241536,
+     "responsiveness":1370.331787109375,"interface_name":"en7","end_date":"2026-12-14 01:09:14.779",
+     "test_endpoint":"uschi5-edge-fx-010.aaplimg.com","other":{"interface-type":{"wired":185}}}
+    """#
+
+private func makeQuotaTestHome() throws -> URL {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    return home
+}
+
+private func writeCodexLog(_ content: String, to url: URL, modifiedAt: Date) throws {
+    try Data(content.utf8).write(to: url)
+    try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
+}
+
+@Test func codexRateLimitsReadBothWindowsAndTimestamp() throws {
+    let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: codexLine(), now: quotaNow))
+    #expect(quota.provider == .codex)
+    #expect(quota.plan == "plus")
+    #expect(abs(quota.asOf.timeIntervalSince1970 - 1_797_238_743.512) < 1e-6)
+    #expect(quota.windows.map(\.kind) == [.fiveHour, .weekly])
+    let fiveHour = try #require(quota.windows.first)
+    let weekly = try #require(quota.windows.last)
+    #expect(abs(fiveHour.remainingFraction - 0.56) < 1e-12)
+    #expect(abs(weekly.remainingFraction - 0.55) < 1e-12)
+    #expect(fiveHour.resetsAt == codexPrimaryReset)
+    #expect(weekly.resetsAt == codexWeeklyReset)
+}
+
+@Test func codexRateLimitsRestoreAnExpiredWindow() throws {
+    let quota = try #require(AIQuotaReader.parseCodexRateLimits(
+        jsonLine: codexLine(), now: codexPrimaryReset.addingTimeInterval(1)
+    ))
+    #expect(quota.windows.first == QuotaWindow(kind: .fiveHour, remainingFraction: 1, resetsAt: nil))
+    #expect(quota.windows.last?.resetsAt == codexWeeklyReset)
+}
+
+@Test(arguments: [#"{"payload":{"rate_limits":null}}"#, ordinaryCodexLine, "{"])
+func codexRateLimitsRejectMissingNullAndMalformedRecords(line: String) {
+    #expect(AIQuotaReader.parseCodexRateLimits(jsonLine: line, now: quotaNow) == nil)
+}
+
+@Test func codexRateLimitsUseQueryTimeForAnInvalidTimestamp() throws {
+    let line = codexLine().replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-14T08:59:03.512Zx")
+    let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: line, now: quotaNow))
+    #expect(quota.asOf == quotaNow)
+}
+
+@Test func codexRateLimitsKeepTheFirstWindowOfEachKind() throws {
+    let line = #"""
+        {"timestamp":"2026-12-14T08:59:03Z","payload":{"rate_limits":{
+          "primary":{"used_percent":-10,"window_minutes":720,"resets_at":1797248046},
+          "secondary":{"used_percent":25,"window_minutes":300,"resets_at":1797248046}
+        }}}
+        """#
+    let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: line, now: quotaNow))
+    #expect(quota.asOf == Date(timeIntervalSince1970: 1_797_238_743))
+    #expect(quota.plan == nil)
+    #expect(quota.windows == [QuotaWindow(kind: .fiveHour, remainingFraction: 1, resetsAt: codexPrimaryReset)])
+}
+
+@Test func codexReaderPrefersNewestFileAndLastUsableLine() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions/2026/12/14", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let newest = [ordinaryCodexLine, codexLine(usedPercent: 50), codexLine(usedPercent: 25),
+                  #"{"payload":{"rate_limits":null}}"#, ordinaryCodexLine, ""].joined(separator: "\n")
+    try writeCodexLog(newest, to: sessions.appendingPathComponent("rollout-a.jsonl"), modifiedAt: quotaNow)
+    try writeCodexLog(codexLine(usedPercent: 75), to: sessions.appendingPathComponent("rollout-z.jsonl"),
+                      modifiedAt: quotaNow.addingTimeInterval(-60))
+
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+@Test func codexReaderDistinguishesMissingInstallationFromMissingData() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let reader = AIQuotaReader(home: home)
+    let missingInstallation = await reader.codex(now: quotaNow)
+    #expect(missingInstallation == .failure(.notInstalled))
+
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    try writeCodexLog(ordinaryCodexLine, to: sessions.appendingPathComponent("rollout-a.jsonl"), modifiedAt: quotaNow)
+    let missingData = await reader.codex(now: quotaNow)
+    #expect(missingData == .failure(.noData))
+}
+
+@Test func codexReaderSkipsOldFilesAndStopsAfterThirtyRecentFiles() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let reader = AIQuotaReader(home: home)
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let quotaFile = sessions.appendingPathComponent("rollout-quota.jsonl")
+    try writeCodexLog(codexLine(), to: quotaFile, modifiedAt: quotaNow.addingTimeInterval(-31 * 86_400))
+    let oldOnly = await reader.codex(now: quotaNow)
+    #expect(oldOnly == .failure(.noData))
+
+    try FileManager.default.setAttributes([.modificationDate: quotaNow.addingTimeInterval(-60)],
+                                          ofItemAtPath: quotaFile.path)
+    for index in 0..<30 {
+        let file = sessions.appendingPathComponent("rollout-\(index).jsonl")
+        try writeCodexLog(ordinaryCodexLine, to: file, modifiedAt: quotaNow.addingTimeInterval(-Double(index)))
+    }
+    let outsideFileLimit = await reader.codex(now: quotaNow)
+    #expect(outsideFileLimit == .failure(.noData))
+    try FileManager.default.removeItem(at: sessions.appendingPathComponent("rollout-0.jsonl"))
+    let insideFileLimit = try await reader.codex(now: quotaNow).get()
+    #expect(insideFileLimit.plan == "plus")
+}
+
+@Test func codexReaderIgnoresThePrefixAndPartialLineInALargeLog() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let file = sessions.appendingPathComponent("rollout-large.jsonl")
+
+    // 读取起点正好落在一条坏行中看似有效的 JSON 前。
+    let fragment = codexLine(usedPercent: 50)
+    let padding = String(repeating: "x", count: 4 * 1_024 * 1_024 - fragment.utf8.count - 2)
+    let content = "\(codexLine())\nx\(fragment)\n\(padding)\n"
+    try writeCodexLog(content, to: file, modifiedAt: quotaNow)
+    let reader = AIQuotaReader(home: home)
+    let outsideTail = await reader.codex(now: quotaNow)
+    #expect(outsideTail == .failure(.noData))
+
+    try writeCodexLog(content + codexLine(usedPercent: 25), to: file, modifiedAt: quotaNow)
+    let quota = try await reader.codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+@Test func geminiUsageReadsTheGeminiGroupInWindowOrder() throws {
+    let data = Data(geminiUsage.replacingOccurrences(of: "Gemini Models", with: "gEMINI Models").utf8)
+    let quota = try #require(AIQuotaReader.parseAgyUsage(json: data, now: quotaNow))
+    #expect(quota.provider == .gemini)
+    #expect(quota.plan == nil)
+    #expect(quota.asOf == quotaNow)
+    #expect(quota.windows == [
+        QuotaWindow(kind: .fiveHour, remainingFraction: 0.8216074109077454,
+                    resetsAt: Date(timeIntervalSince1970: 1_797_233_787)),
+        QuotaWindow(kind: .weekly, remainingFraction: 0.8693323731422424,
+                    resetsAt: Date(timeIntervalSince1970: 1_797_720_672)),
+    ])
+}
+
+@Test func geminiUsageRequiresASuccessfulObjectWithAGeminiGroup() {
+    let failed = geminiUsage.replacingOccurrences(of: "SUCCESS", with: "FAILED")
+    let missingGroup = geminiUsage.replacingOccurrences(of: "Gemini Models", with: "Other Models")
+    #expect(AIQuotaReader.parseAgyUsage(json: Data(failed.utf8), now: quotaNow) == nil)
+    #expect(AIQuotaReader.parseAgyUsage(json: Data(missingGroup.utf8), now: quotaNow) == nil)
+    #expect(AIQuotaReader.parseAgyUsage(json: Data("[\(geminiUsage)]".utf8), now: quotaNow) == nil)
+}
+
+@Test func geminiUsageHandlesSentinelAndExpiredResetTimes() throws {
+    let modified = geminiUsage
+        .replacingOccurrences(of: "2026-12-14T07:36:27Z", with: "1970-01-01T00:00:00Z")
+        .replacingOccurrences(of: "2026-12-19T22:51:12Z", with: "2026-12-14T06:00:00.125Z")
+    let quota = try #require(AIQuotaReader.parseAgyUsage(json: Data(modified.utf8), now: quotaNow))
+    #expect(quota.windows.first?.resetsAt == nil)
+    #expect(quota.windows.first?.remainingFraction == 0.8216074109077454)
+    #expect(quota.windows.last == QuotaWindow(kind: .weekly, remainingFraction: 1, resetsAt: nil))
+}
+
+@Test func geminiReaderReportsMissingExecutable() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let result = await AIQuotaReader(home: home).gemini(now: quotaNow)
+    #expect(result == .failure(.notInstalled))
+}
+
+@Test func geminiReaderExtractsJSONFromLocalStubOutput() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let bin = home.appendingPathComponent(".gemini/bin", isDirectory: true)
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    let stub = bin.appendingPathComponent("agy")
+    let script = #"""
+        #!/bin/sh
+        [ "$#" -eq 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 2
+        printf 'starting\n' >&2
+        /bin/cat <<'JSON'
+        \#(geminiUsage)
+        JSON
+        printf '\ndone\n' >&2
+        """#
+    try Data(script.utf8).write(to: stub)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+
+    let quota = try await AIQuotaReader(home: home).gemini(now: quotaNow).get()
+    #expect(quota.provider == .gemini)
+    #expect(quota.windows.map(\.kind) == [.fiveHour, .weekly])
+}
+
+@Test func speedTestParsesThroughputLatencyAndInterface() throws {
+    let result = try #require(SpeedTest.parse(json: Data(speedOutput.utf8), date: quotaNow))
+    #expect(result.downloadBitsPerSecond == 645_865_856)
+    #expect(result.uploadBitsPerSecond == 181_241_536)
+    #expect(result.responsivenessRPM == 1370.331787109375)
+    #expect(result.idleLatencyMilliseconds == 14.496543884277344)
+    #expect(result.interfaceName == "en7")
+    #expect(result.connection == .wired)
+    #expect(result.date == quotaNow)
+}
+
+@Test func speedTestUsesTheInterfaceTypeWithTheHighestCount() {
+    let wifi = speedOutput.replacingOccurrences(of: #"{"wired":185}"#, with: #"{"wifi":10}"#)
+    let cellular = speedOutput.replacingOccurrences(of: #"{"wired":185}"#,
+                                                     with: #"{"wifi":10,"wired":1,"cellular":20}"#)
+    let other = speedOutput.replacingOccurrences(of: #"{"wired":185}"#, with: #"{"wifi":10,"tunnel":20}"#)
+    #expect(SpeedTest.parse(json: Data(wifi.utf8), date: quotaNow)?.connection == .wifi)
+    #expect(SpeedTest.parse(json: Data(cellular.utf8), date: quotaNow)?.connection == .cellular)
+    #expect(SpeedTest.parse(json: Data(other.utf8), date: quotaNow)?.connection == .other)
+}
+
+@Test(arguments: [#"{"ul_throughput":1}"#, #"{"dl_throughput":1}"#,
+                  #"{"dl_throughput":1,"ul_throughput":2,"error_code":12}"#, "{"])
+func speedTestRejectsIncompleteOrFailedOutput(output: String) {
+    #expect(SpeedTest.parse(json: Data(output.utf8), date: quotaNow) == nil)
+}
+
+@Test func wifiSignalUsesRSSIAndSignalToNoiseBoundaries() {
+    #expect(WiFiInfo.signal(rssi: -55, noise: nil) == .excellent)
+    #expect(WiFiInfo.signal(rssi: -56, noise: nil) == .good)
+    #expect(WiFiInfo.signal(rssi: -67, noise: nil) == .good)
+    #expect(WiFiInfo.signal(rssi: -68, noise: nil) == .fair)
+    #expect(WiFiInfo.signal(rssi: -75, noise: nil) == .fair)
+    #expect(WiFiInfo.signal(rssi: -76, noise: nil) == .poor)
+    #expect(WiFiInfo.signal(rssi: -55, noise: -95) == .excellent)
+    #expect(WiFiInfo.signal(rssi: -55, noise: -80) == .good)
+    #expect(WiFiInfo.signal(rssi: -55, noise: -70) == .fair)
+    #expect(WiFiInfo.signal(rssi: -55, noise: -69) == .poor)
+    #expect(WiFiInfo.signal(rssi: -75, noise: -115) == .fair)
+}
