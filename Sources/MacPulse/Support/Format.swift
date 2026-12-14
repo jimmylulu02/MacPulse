@@ -11,6 +11,15 @@ enum Fmt {
         return f.string(fromByteCount: Int64(clamping: value))
     }
 
+    /// 内存用二进制口径（和「关于本机」、活动监视器一致：24 GB 而不是 25.77 GB）。
+    static func memory(_ value: UInt64) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .memory
+        f.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
+        f.isAdaptive = true
+        return f.string(fromByteCount: Int64(clamping: value))
+    }
+
     static func bytes(_ value: Double) -> String {
         bytes(UInt64(max(0, value)))
     }

@@ -17,7 +17,7 @@ struct MainView: View {
                 }
                 Section(L("管理", "Manage")) {
                     sidebarItem(.uninstaller)
-                    sidebarItem(.launchItems)
+                    sidebarItem(.launchItems, badge: launchBadge)
                     sidebarItem(.security, badge: securityBadge)
                     sidebarItem(.maintenance)
                 }
@@ -41,6 +41,11 @@ struct MainView: View {
         guard let s = model.security else { return nil }
         let off = [s.sipEnabled, s.gatekeeperEnabled, s.fileVaultOn, s.firewallEnabled].filter { $0 == false }.count
         return off > 0 ? "\(off)" : nil
+    }
+
+    private var launchBadge: String? {
+        let risky = model.launch.items.filter { !$0.risks.isEmpty }.count
+        return risky > 0 ? "\(risky)" : nil
     }
 
     private func sidebarItem(_ section: AppSection, badge: String? = nil) -> some View {
@@ -129,7 +134,7 @@ struct OverviewView: View {
     }
 
     private func machineLine(_ info: SystemInfo) -> String {
-        var parts = [info.chip, L("\(Fmt.bytes(info.physicalMemory)) 内存", "\(Fmt.bytes(info.physicalMemory)) memory"), info.osVersion]
+        var parts = [info.chip, L("\(Fmt.memory(info.physicalMemory)) 内存", "\(Fmt.memory(info.physicalMemory)) memory"), info.osVersion]
         if let up = model.snapshot?.uptime { parts.append(L("已开机 \(Fmt.uptime(up))", "up \(Fmt.uptime(up))")) }
         return parts.joined(separator: " · ")
     }
@@ -200,8 +205,8 @@ struct OverviewView: View {
                                      "\(model.info?.totalCores ?? s.cpu.perCore.count) cores · load \(String(format: "%.2f", s.cpu.loadAverage.first ?? 0))"))
                     vitalRow("memorychip", L("内存", "Memory"), model.memoryFraction,
                              tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1),
-                             note: L("压力\(s.memory.pressure.label) · 交换 \(Fmt.bytes(s.memory.swapUsed))",
-                                     "Pressure \(s.memory.pressure.label) · swap \(Fmt.bytes(s.memory.swapUsed))"))
+                             note: L("压力\(s.memory.pressure.label) · 交换 \(Fmt.memory(s.memory.swapUsed))",
+                                     "Pressure \(s.memory.pressure.label.lowercased()) · swap \(Fmt.memory(s.memory.swapUsed))"))
                     if let g = s.gpu.utilization {
                         vitalRow("cpu.fill", "GPU", g, note: s.gpu.name ?? model.info?.chip ?? "")
                     }

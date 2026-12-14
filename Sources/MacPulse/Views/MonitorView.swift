@@ -17,8 +17,8 @@ struct MonitorView: View {
                             percentChart(\.cpu, label: "CPU")
                         }
                         chartCard(title: L("内存", "Memory"), value: Fmt.percent(model.memoryFraction),
-                                  subtitle: L("已用 \(Fmt.bytes(s.memory.used)) / \(Fmt.bytes(s.memory.total))",
-                                              "\(Fmt.bytes(s.memory.used)) of \(Fmt.bytes(s.memory.total)) used")) {
+                                  subtitle: L("已用 \(Fmt.memory(s.memory.used)) / \(Fmt.memory(s.memory.total))",
+                                              "\(Fmt.memory(s.memory.used)) of \(Fmt.memory(s.memory.total)) used")) {
                             percentChart(\.memory, label: L("内存", "Memory"))
                         }
                     }
@@ -129,11 +129,11 @@ struct MonitorView: View {
             VStack(alignment: .leading, spacing: 9) {
                 SectionTitle(title: L("内存明细", "Memory Details"))
                 GroupPanel {
-                    kv(L("应用内存", "App Memory"), Fmt.bytes(s.memory.app))
-                    kv(L("联动内存", "Wired"), Fmt.bytes(s.memory.wired))
-                    kv(L("被压缩", "Compressed"), Fmt.bytes(s.memory.compressed))
-                    kv(L("已缓存文件", "Cached Files"), Fmt.bytes(s.memory.cached))
-                    kv(L("交换", "Swap Used"), "\(Fmt.bytes(s.memory.swapUsed)) / \(Fmt.bytes(s.memory.swapTotal))")
+                    kv(L("应用内存", "App Memory"), Fmt.memory(s.memory.app))
+                    kv(L("联动内存", "Wired"), Fmt.memory(s.memory.wired))
+                    kv(L("被压缩", "Compressed"), Fmt.memory(s.memory.compressed))
+                    kv(L("已缓存文件", "Cached Files"), Fmt.memory(s.memory.cached))
+                    kv(L("交换", "Swap Used"), "\(Fmt.memory(s.memory.swapUsed)) / \(Fmt.memory(s.memory.swapTotal))")
                     kv(L("内存压力", "Pressure"), s.memory.pressure.label, last: true)
                 }
             }
@@ -192,7 +192,7 @@ struct MonitorView: View {
                         Spacer()
                         Text(Fmt.cpu(p.cpuPercent)).monospacedDigit().frame(width: 70, alignment: .trailing)
                             .foregroundStyle(model.processSort == .cpu ? .primary : .secondary)
-                        Text(Fmt.bytes(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
+                        Text(Fmt.memory(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
                             .foregroundStyle(model.processSort == .memory ? .primary : .secondary)
                         Menu {
                             Button(L("退出", "Quit")) { _ = ProcessControl.terminate(pid: p.pid, force: false) }

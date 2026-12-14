@@ -227,7 +227,12 @@ final class AppModel {
         if let m = snapshot?.memory, memoryIsStrained {
             list.append(HealthIssue(
                 id: "memory", severity: m.pressure == .critical ? .critical : .warning,
-                title: L("内存压力偏高，交换已用 \(Fmt.bytes(m.swapUsed))", "Memory pressure is high, \(Fmt.bytes(m.swapUsed)) swap used"),
+                // 标题按真实原因写：系统报压力偏高，或者只是交换文件用得多。
+                title: m.pressure != .normal
+                    ? L("内存压力\(m.pressure.label)，交换已用 \(Fmt.memory(m.swapUsed))",
+                        "Memory pressure is \(m.pressure.label.lowercased()), \(Fmt.memory(m.swapUsed)) swap used")
+                    : L("内存紧张，交换已用 \(Fmt.memory(m.swapUsed))",
+                        "Memory is tight, \(Fmt.memory(m.swapUsed)) swap used"),
                 actionTitle: L("查看占用最多的应用", "See Top Apps"), target: .monitor, settingsURL: nil))
         }
         if let b = snapshot?.battery, let h = b.health, h < 0.8 {

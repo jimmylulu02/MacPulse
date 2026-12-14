@@ -125,8 +125,8 @@ struct MenuBarPanel: View {
 struct SettingsView: View {
     var body: some View {
         TabView {
-            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings() }
-            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings() }
+            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: 480) }
+            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: 340) }
         }
         .frame(width: 520)
     }

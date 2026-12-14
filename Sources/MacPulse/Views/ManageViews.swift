@@ -61,7 +61,7 @@ struct UninstallerView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(app.name).lineLimit(1)
                             Text(apps.sort == .lastUsed
-                                 ? L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used \(Fmt.relative(app.lastUsed))")
+                                 ? L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used: \(Fmt.relative(app.lastUsed).lowercased())")
                                  : Fmt.bytes(app.size))
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
@@ -92,7 +92,7 @@ struct UninstallerView: View {
                             Text([app.version.map { L("版本 \($0)", "Version \($0)") }, app.bundleIdentifier, app.isAppStore ? "App Store" : nil]
                                 .compactMap { $0 }.joined(separator: " · "))
                                 .foregroundStyle(.secondary)
-                            Text(L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used \(Fmt.relative(app.lastUsed))"))
+                            Text(L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used: \(Fmt.relative(app.lastUsed).lowercased())"))
                                 .foregroundStyle(.secondary)
                         }
                     }
