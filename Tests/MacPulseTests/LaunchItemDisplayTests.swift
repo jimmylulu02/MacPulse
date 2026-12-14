@@ -181,6 +181,68 @@ private final class Flag: @unchecked Sendable {
     #expect(model.owner(of: item).name == "谷歌软件更新")
 }
 
+@Test func adHocProgramWithABorrowedTeamIsNotTrusted() throws {
+    // 临时签名里填了 Google 的 Team ID：读出来是临时签名，不是 Google 签名
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-forge-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let tool = dir.appendingPathComponent("helper")
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: tool)
+    let sign = Process()
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", "--team-identifier", "EQHXZ8M8AV", tool.path]
+    sign.standardOutput = FileHandle.nullDevice
+    sign.standardError = FileHandle.nullDevice
+    try sign.run()
+    sign.waitUntilExit()
+    try #require(sign.terminationStatus == 0)
+    #expect(LaunchItemOwnerResolver.codeIdentity(at: tool).signature == .adHoc)
+}
+
+/// 一个可以从别的线程打开的闸门，用来把两次后台计算排成固定的先后顺序。
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var entered = false
+    var hasEntered: Bool { lock.withLock { entered } }
+    func enterAndWait() {
+        lock.withLock { entered = true }
+        semaphore.wait()
+    }
+    func open() { semaphore.signal() }
+}
+
+@MainActor
+@Test func languageRelabelStartedDuringAReloadDoesNotOverwriteTheNewList() async throws {
+    let chinese = Flag(true)
+    let model = LaunchItemsModel()
+    model.currentLanguageIsChinese = { chinese.on }
+    let old = launchItem("com.vendor.old", program: nil)
+    let new = launchItem("com.vendor.new", program: nil)
+    model.resolveOwner = { LaunchItemOwner(name: "\($0.label) zh", component: nil, appURL: nil, kind: .vendor) }
+    await model.show([old])
+
+    // 切到英文；接下来重新读取（新列表）和按语言重算（旧列表）同时进行，重新读取先算完
+    chinese.on = false
+    let newGate = Gate(), oldGate = Gate()
+    model.resolveOwner = { item in
+        (item.label == new.label ? newGate : oldGate).enterAndWait()
+        return LaunchItemOwner(name: "\(item.label) en", component: nil, appURL: nil, kind: .vendor)
+    }
+    let reload = Task { await model.show([new]) }
+    for _ in 0..<500 where !newGate.hasEntered { try await Task.sleep(for: .milliseconds(10)) }
+    let relabel = Task { await model.relabelIfLanguageChanged() }
+    for _ in 0..<500 where !oldGate.hasEntered { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(newGate.hasEntered && oldGate.hasEntered)
+    newGate.open()
+    await reload.value
+    oldGate.open()
+    await relabel.value
+
+    #expect(model.items.map(\.label) == [new.label])
+    #expect(model.owner(of: new).name == "com.vendor.new en")
+}
+
 @MainActor
 @Test func iconCacheDoesNotTriggerRedraws() {
     let model = LaunchItemsModel()

@@ -126,10 +126,13 @@ enum LaunchItemOwnerResolver {
         if let program = item.programPath, isInside(program, bundle: app) { return true }
         switch item.signature {
         case .developerID(let team):
+            // item.signature 和应用的签名都核实过 Team ID 是 Apple 证书担保的（见 CodeSigning.genuineTeam）
             return codeIdentity(app).signature == .developerID(team: team)
         case .apple:
-            guard let program = item.programPath, codeIdentity(app).signature == .apple,
-                  let identifier = codeIdentity(URL(fileURLWithPath: program)).identifier?.lowercased()
+            guard let program = item.programPath, codeIdentity(app).signature == .apple else { return false }
+            let programIdentity = codeIdentity(URL(fileURLWithPath: program))
+            // 程序本身此刻也得是 Apple 签名，它的签名标识符才可信
+            guard programIdentity.signature == .apple, let identifier = programIdentity.identifier?.lowercased()
             else { return false }
             let id = appID.lowercased()
             return identifier == id || identifier.hasPrefix(id + ".")
@@ -159,7 +162,9 @@ enum LaunchItemOwnerResolver {
         else { return .none }
         let identifier = dict[kSecCodeInfoIdentifier as String] as? String
         if validity == errSecSuccess, apple != nil { return CodeIdentity(signature: .apple, identifier: identifier) }
-        if let team = dict[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
+        // 临时签名可以随便填 Team ID；只有 Apple 签发的证书担保过的 Team ID 才算数
+        if CodeSigning.isAdHoc(dict) { return CodeIdentity(signature: .adHoc, identifier: identifier) }
+        if let team = CodeSigning.genuineTeam(of: code, info: dict) {
             return CodeIdentity(signature: .developerID(team: team), identifier: identifier)
         }
         return CodeIdentity(signature: .unknown, identifier: identifier)

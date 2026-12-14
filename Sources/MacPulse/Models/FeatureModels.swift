@@ -610,6 +610,8 @@ final class LaunchItemsModel {
             LaunchItemOwnerResolver.resolveAll(found, resolve: resolve)
         }.value
         guard mine == generation else { return }
+        // 再加一次：在这次读取期间开始的「切换语言后重算」用的是旧列表，让它作废
+        generation += 1
         owners = resolved
         ownersChinese = chinese
         items = Self.sorted(found, owners: resolved)

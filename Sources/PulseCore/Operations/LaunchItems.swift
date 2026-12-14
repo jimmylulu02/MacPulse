@@ -176,7 +176,7 @@ enum LaunchItems {
                           keepAlive: keepAlive, signature: signature, risks: risks)
     }
 
-    private static func checkSignature(_ url: URL) -> CodeSignature {
+    static func checkSignature(_ url: URL) -> CodeSignature {
         let canonical = url.resolvingSymlinksInPath().standardizedFileURL
         var code: SecStaticCode?
         let createStatus = SecStaticCodeCreateWithPath(canonical as CFURL, defaultFlags, &code)
@@ -193,13 +193,9 @@ enum LaunchItems {
         let infoStatus = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &signingInfo)
         if infoStatus == errSecCSUnsigned { return .unsigned }
         guard infoStatus == errSecSuccess, let info = signingInfo as? [String: Any] else { return .unknown }
-        if let team = info[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
-            return .developerID(team: team)
-        }
-        if let flags = info[kSecCodeInfoFlags as String] as? NSNumber,
-           SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc) {
-            return .adHoc
-        }
+        // 先看是不是临时签名：临时签名里也能填别人的 Team ID，不能拿来当开发者签名。
+        if CodeSigning.isAdHoc(info) { return .adHoc }
+        if let team = CodeSigning.genuineTeam(of: code, info: info) { return .developerID(team: team) }
         return .unknown
     }
 

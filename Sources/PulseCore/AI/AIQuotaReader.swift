@@ -53,11 +53,11 @@ public struct AIQuotaReader: Sendable {
         case .notFound:
             return .failure(.notInstalled)
         case .unsafePermissions:
-            return .failure(.failed(tr("Gemini 命令行工具的文件权限不安全（别人也能改它），出于安全没有运行它",
-                                       "The Gemini command-line tool can be changed by other users, so MacPulse didn’t run it")))
+            return .failure(.failed(tr("Antigravity 命令行工具（agy）的文件权限不安全（别人也能改它），出于安全没有运行它",
+                                       "The Antigravity command-line tool (agy) can be changed by other users, so MacPulse didn’t run it")))
         case .badSignature:
-            return .failure(.failed(tr("Gemini 命令行工具的签名对不上，出于安全没有运行它",
-                                       "The Gemini command-line tool isn’t signed as expected, so MacPulse didn’t run it")))
+            return .failure(.failed(tr("Antigravity 命令行工具（agy）的签名对不上，出于安全没有运行它",
+                                       "The Antigravity command-line tool (agy) isn’t signed as expected, so MacPulse didn’t run it")))
         }
 
         let result = await SystemCommand(executable: executable, arguments: ["usage", "--json"])
@@ -89,7 +89,8 @@ public struct AIQuotaReader: Sendable {
         var compiled: SecRequirement?
         guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess,
               let compiled else { return false }
-        return SecStaticCodeCheckValidity(code, [], compiled) == errSecSuccess
+        // 严格校验（和 codesign --verify 默认一样），签名布局不规范的也不认
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), compiled) == errSecSuccess
     }
 
     /// Claude：用 Claude Code 存在钥匙串里的登录信息查 /usage 用的接口（见 ClaudeUsage）。

@@ -28,11 +28,12 @@ private func waitUntilStopped(_ process: Process, limit: TimeInterval = 3) {
 
 @Test func speedTestStopsWaitingWhenSomethingElseHoldsTheOutputOpen() async throws {
     // 结果已经写完，但后台还有个进程占着管道不放：读到的结果照用，最多再多等一秒左右。
-    let script = "printf '%s' '\(fakeJSON)'; (exec /bin/sleep 6) & exit 0"
+    // 占着管道的进程只睡 4 秒，测试结束后不会留下长时间的残留进程。
+    let script = "printf '%s' '\(fakeJSON)'; (exec /bin/sleep 4) & exit 0"
     let started = Date()
     let result = try await SpeedTest.run(executable: "/bin/sh", arguments: ["-c", script], timeout: 20).get()
     #expect(result.downloadBitsPerSecond == 1_000_000)
-    #expect(Date().timeIntervalSince(started) < 5)
+    #expect(Date().timeIntervalSince(started) < 3.5)
 }
 
 @Test func speedTestExplainsTheErrorCodeWhenTheToolExitsWithAnError() async {
