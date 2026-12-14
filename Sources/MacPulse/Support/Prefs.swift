@@ -62,15 +62,19 @@ final class Prefs {
     /// 当前是否显示中文（由 language 推出来，供 L() 使用）。
     private(set) var isChinese: Bool = true
 
+    static let refreshOptions: [Double] = [1, 2, 5]
+    static let thresholdOptions: [Int] = [50, 100, 250, 500, 1000]
+
     private init() {
         language = AppLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
         showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
         menuBarMetric = MenuBarMetric(rawValue: defaults.string(forKey: "menuBarMetric") ?? "") ?? .cpu
+        // 只接受设置里提供的选项，别的值（手改 defaults、旧版本）一律回到默认
         let interval = defaults.double(forKey: "refreshInterval")
-        refreshInterval = interval > 0 ? interval : 2
+        refreshInterval = Self.refreshOptions.contains(interval) ? interval : 2
         removalChoice = RemovalChoice(rawValue: defaults.string(forKey: "removalChoice") ?? "") ?? .trash
         let threshold = defaults.integer(forKey: "largeFileThresholdMB")
-        largeFileThresholdMB = threshold > 0 ? threshold : 100
+        largeFileThresholdMB = Self.thresholdOptions.contains(threshold) ? threshold : 100
         applyLanguage()
     }
 

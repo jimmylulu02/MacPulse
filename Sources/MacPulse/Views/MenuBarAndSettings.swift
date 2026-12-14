@@ -212,7 +212,7 @@ private struct CleaningSettings: View {
             }
             Section(L("大文件", "Large Files")) {
                 Picker(L("至少多大才列出", "Minimum size"), selection: $prefs.largeFileThresholdMB) {
-                    ForEach([50, 100, 250, 500, 1000], id: \.self) { mb in
+                    ForEach(Prefs.thresholdOptions, id: \.self) { mb in
                         Text(mb >= 1000 ? "1 GB" : "\(mb) MB").tag(mb)
                     }
                 }
