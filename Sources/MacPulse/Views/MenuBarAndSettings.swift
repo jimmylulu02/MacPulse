@@ -89,16 +89,17 @@ struct MenuBarPanel: View {
                 // Grid：标签列按最长的标签自动定宽，英文的 Memory、Battery 不会被截断
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 0) {
                     meter(L("CPU", "CPU"), s.cpu.total)
+                    // GPU 也是占用率，和 CPU 放在一起（读不到时不显示）
+                    if let g = s.gpu.utilization { meter("GPU", g) }
                     meter(L("内存", "Memory"), model.memoryFraction, tone: model.memoryIsStrained ? .warning : Tone.load(model.memoryFraction, warn: 0.97, critical: 1.1))
                     meter(L("磁盘", "Disk"), model.diskFraction, tone: Tone.load(model.diskFraction, warn: 0.85, critical: 0.95))
                     if let b = s.battery {
                         meter(L("电池", "Battery"), b.level, tone: b.level < 0.1 ? .critical : b.level < 0.2 ? .warning : .ok)
                     }
                 }
+                // 网络单独一段，只放网络相关的内容
                 Divider().padding(.vertical, 8)
                 network(s.network)
-                if let g = s.gpu.utilization { pair("GPU", Fmt.percent(g)) }
-                pair(L("已开机", "Uptime"), Fmt.uptime(s.uptime))
                 Divider().padding(.vertical, 8)
                 Text(L("CPU 占用最高", "Top CPU"))
                     .font(.caption.weight(.semibold))
@@ -160,6 +161,11 @@ struct MenuBarPanel: View {
                       systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                     .font(.callout)
+                // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面
+                if let up = model.snapshot?.uptime {
+                    Text(L("已开机 \(Fmt.uptime(up))", "Up \(Fmt.uptime(up))"))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
             }
             Spacer()
             Menu {

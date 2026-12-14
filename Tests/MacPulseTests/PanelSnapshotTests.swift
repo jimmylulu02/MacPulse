@@ -29,6 +29,9 @@ func panelSnapshots() async throws {
         try png.write(to: out.appendingPathComponent(chinese ? "ai_zh.png" : "ai_en.png"))
     }
     // 菜单栏面板首页：用 AppKit 离屏窗口画，进度条和按钮也能画出来
+    // 和真实 App 一样当成面板已打开：这样才会取进程列表，CPU 占用要两次读数才比得出来
+    model.panelVisible = true
+    defer { model.panelVisible = false }
     await model.sampleNow()
     try? await Task.sleep(for: .seconds(1.2))
     await model.sampleNow()
