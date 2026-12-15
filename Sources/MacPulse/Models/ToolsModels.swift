@@ -26,7 +26,8 @@ final class AIQuotaModel {
     /// 已经因为「重置时间到了」补查过的那个重置时间，同一个时间只补查一次。
     @ObservationIgnored private var refreshedForReset: [AIProvider: Date] = [:]
 
-    /// Gemini 的套餐名要单独查，而且较慢，所以记下来：平时一天查一次；还没查到，或者点了「刷新」，一小时一次。
+    /// Gemini 的套餐名要单独查，而且较慢，所以记下来：平时一天查一次，还没查到就一小时一次。
+    /// 点「刷新」会重新查（一分钟内不重复），换了账户或套餐点一下就更新。
     private(set) var geminiPlan: String?
     @ObservationIgnored private var geminiPlanCheckedAt: Date?
     @ObservationIgnored private var planRequested = false
@@ -53,11 +54,9 @@ final class AIQuotaModel {
     }
 
     /// 查到 Gemini 额度之后调用：额度先显示，套餐名随后补上。
-    func refreshGeminiPlanIfNeeded(now: Date = Date()) {
-        let requested = planRequested
-        planRequested = false
+    func refreshGeminiPlanIfNeeded(requested: Bool = false, now: Date = Date()) {
         guard !shuttingDown, planTask == nil else { return }
-        let interval: TimeInterval = requested || geminiPlan == nil ? 3600 : 86400
+        let interval: TimeInterval = requested ? 60 : geminiPlan == nil ? 3600 : 86400
         // 记录的时间在将来（改过系统时间）也重新查
         if let last = geminiPlanCheckedAt, last <= now, now.timeIntervalSince(last) < interval { return }
         let fetchGeminiPlan = self.fetchGeminiPlan
@@ -86,6 +85,9 @@ final class AIQuotaModel {
         case .gemini: return await reader.gemini()
         }
     }
+
+    /// 有查询还没结束（包括后台查套餐名）。退出前看这个，不看 loading。
+    var isBusy: Bool { !tasks.isEmpty || planTask != nil }
 
     /// 三个来源都在查的时候才不能点「刷新」。
     var allLoading: Bool { AIProvider.allCases.allSatisfy(loading.contains) }
@@ -136,7 +138,7 @@ final class AIQuotaModel {
     /// 等所有查询结束，但最多等 timeout。返回 true 表示都结束了。
     @discardableResult
     func waitUntilIdle(timeout: Duration) async -> Bool {
-        guard !tasks.isEmpty || planTask != nil else { return true }
+        guard isBusy else { return true }
         // 两个任务赛跑：先到的那个决定结果，另一个的结果被忽略
         let (stream, done) = AsyncStream<Bool>.makeStream()
         Task { await self.waitUntilIdle(); done.yield(true) }
@@ -181,7 +183,11 @@ final class AIQuotaModel {
         results[provider] = result
         answeredAt[provider] = clock()
         lastRefresh = Date()
-        if provider == .gemini, case .success = result { refreshGeminiPlanIfNeeded() }
+        if provider == .gemini {
+            let requested = planRequested
+            planRequested = false
+            if case .success = result { refreshGeminiPlanIfNeeded(requested: requested) }
+        }
     }
 
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {

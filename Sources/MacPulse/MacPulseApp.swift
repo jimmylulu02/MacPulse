@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let model = AppModel.shared
-            guard model.speed.running || !model.ai.loading.isEmpty else { return .terminateNow }
+            guard model.speed.running || model.ai.isBusy else { return .terminateNow }
             model.ai.cancelAll()
             // 当场取消：即使下面的主线程任务排不上（见保险路径），测速也已经在停
             model.speed.beginShutdown()

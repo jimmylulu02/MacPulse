@@ -222,7 +222,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     let suite = "plan-test-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let log = PlanLog(["Pro", nil, "Ultra"])
+    let log = PlanLog(["Pro", nil, "Ultra", "Free"])
     func make() -> AIQuotaModel {
         AIQuotaModel(fetch: { .success(quota($0)) }, fetchGeminiPlan: { await log.next() }, defaults: defaults)
     }
@@ -248,9 +248,17 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     await reopened.waitUntilIdle()
     #expect(await log.count == 2)
     #expect(reopened.geminiPlan == "Pro")
-    reopened.refreshGeminiPlanIfNeeded(now: Date().addingTimeInterval(2 * 86_600))
+    let later = Date().addingTimeInterval(2 * 86_600)
+    reopened.refreshGeminiPlanIfNeeded(now: later)
     await reopened.waitUntilIdle()
     #expect(reopened.geminiPlan == "Ultra")
+    // 换了账户点「刷新」：过了一分钟就重新查；平时不查
+    reopened.refreshGeminiPlanIfNeeded(now: later.addingTimeInterval(61))
+    await reopened.waitUntilIdle()
+    #expect(reopened.geminiPlan == "Ultra")
+    reopened.refreshGeminiPlanIfNeeded(requested: true, now: later.addingTimeInterval(61))
+    await reopened.waitUntilIdle()
+    #expect(reopened.geminiPlan == "Free")
 }
 
 @MainActor
@@ -264,4 +272,18 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     quitting.refreshGeminiPlanIfNeeded()
     await quitting.waitUntilIdle()
     #expect(await log.count == 0)
+}
+
+/// 额度都显示了、只剩套餐名还在查时退出：也要等它收尾，不留下 agy。
+@MainActor
+@Test func quittingWaitsForTheGeminiPlan() async {
+    let model = AIQuotaModel(fetch: { .success(quota($0)) }, fetchGeminiPlan: {
+        while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        return "Pro"
+    })
+    model.refreshIfNeeded()
+    #expect(await eventually { model.loading.isEmpty && model.isBusy })
+    model.cancelAll()
+    #expect(await model.waitUntilIdle(timeout: .seconds(10)))
+    #expect(!model.isBusy && model.geminiPlan == nil)
 }

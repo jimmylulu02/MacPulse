@@ -10,13 +10,15 @@ enum ClaudeUsage {
     static let anthropicRequirement =
         #"anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
 
-    /// 不给它任何工具，不读用户的设置（里面可能有钩子）、插件和 MCP 配置，不保存会话；万一真的调用了模型，也有花费上限。
+    /// 不给它任何工具，不读用户的设置（里面可能有钩子）、插件和 MCP 配置，不保存会话；/usage 不调用模型，
+    /// 花费上限只是多一层保险（按它自己的估算，实际可能略超）。
     static let arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
                             "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--safe-mode",
                             "--max-budget-usd", "0.01"]
 
-    /// 更早的版本在 ~/.claude.json 写坏时，会用默认值把它覆盖掉，所以不运行。
-    static let minimumVersion = [2, 1, 318]
+    /// 更早的版本在 ~/.claude.json 写坏（2.1.318 修复）或者一时读不出来（2.1.329 修复）时，
+    /// 会用默认值把它覆盖掉，所以不运行。
+    static let minimumVersion = [2, 1, 329]
 
     static func environment(home: URL, inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         SystemCommand.minimalEnvironment(home: home, adding: [
@@ -125,7 +127,7 @@ enum ClaudeUsage {
                 .compactMap({ line in labels.first(where: line.hasPrefix).map { (line, $0) } }).first,
                   let match = line.dropFirst(label.count).prefixMatch(of: #/ *(\d+(?:\.\d+)?)% used/#),
                   let used = Double(match.1) else { continue }
-            windows.append(AIQuotaReader.quotaWindow(kind, remaining: 1 - used / 100,
+            windows.append(AIQuotaReader.quotaWindow(kind, remaining: (100 - used) / 100,
                                                      reset: resetDate(in: String(line), now: now), now: now))
         }
         guard !windows.isEmpty else { return nil }
@@ -133,6 +135,7 @@ enum ClaudeUsage {
     }
 
     /// "resets Dec 17 at 8pm (America/Chicago)"。没写年份：取离现在最近的那一年；没写日期：取下一次到这个钟点。
+    /// 文字只写到分钟，所以按那一分钟的最后一秒算，不会提前当成已重置。
     static func resetDate(in line: String, now: Date) -> Date? {
         let pattern = #/resets (?:([A-Za-z]{3})[a-z]* (\d{1,2})(?:, (\d{4}))?(?: at|,) )?(\d{1,2})(?::(\d{2}))? ?([ap])m \(([^)]+)\)/#
         guard let m = line.firstMatch(of: pattern), let zone = TimeZone(identifier: String(m.7)),
@@ -144,9 +147,9 @@ enum ClaudeUsage {
         // 夏令时结束那天，同一个钟点会出现两次：取后一次，宁可晚一点才当成已重置
         func clock(after date: Date) -> Date? {
             calendar.nextDate(after: date, matching: DateComponents(hour: hour, minute: minute, second: 0),
-                              matchingPolicy: .nextTime, repeatedTimePolicy: .last)
+                              matchingPolicy: .nextTime, repeatedTimePolicy: .last)?.addingTimeInterval(59)
         }
-        guard let monthName = m.1, let day = m.2.flatMap({ Int($0) }) else { return clock(after: now) }
+        guard let monthName = m.1, let day = m.2.flatMap({ Int($0) }) else { return clock(after: now.addingTimeInterval(-60)) }
         let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
         guard let index = months.firstIndex(of: monthName.lowercased()),
               let thisYear = calendar.dateComponents([.year], from: now).year else { return nil }

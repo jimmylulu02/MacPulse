@@ -30,8 +30,8 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     #expect(q.windows.map(\.kind) == [.fiveHour, .weekly])
     #expect(abs(q.windows[0].remainingFraction - 0.69) < 0.0001)
     #expect(abs(q.windows[1].remainingFraction - 0.55) < 0.0001)
-    #expect(q.windows[0].resetsAt == (try utc("2026-12-15T20:10:00Z")))
-    #expect(q.windows[1].resetsAt == (try utc("2026-12-18T02:00:00Z")))
+    #expect(q.windows[0].resetsAt == (try utc("2026-12-15T20:10:59Z")))
+    #expect(q.windows[1].resetsAt == (try utc("2026-12-18T02:00:59Z")))
     // 重置时间已经过了：按已重置算
     let later = try #require(ClaudeUsage.parse(text: usageText, now: utc("2026-12-15T21:00:00Z")))
     #expect(later.windows[0].remainingFraction == 1 && later.windows[0].resetsAt == nil)
@@ -39,19 +39,25 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
 
 @Test func claudeResetTimesWithoutAYearOrDate() throws {
     let newYear = try utc("2026-12-30T12:00:00Z")
-    #expect(ClaudeUsage.resetDate(in: "resets Jan 2 at 12am (UTC)", now: newYear) == (try utc("2027-01-02T00:00:00Z")))
-    #expect(ClaudeUsage.resetDate(in: "resets Jan 2, 2027 at 12pm (UTC)", now: newYear) == (try utc("2027-01-02T12:00:00Z")))
-    #expect(ClaudeUsage.resetDate(in: "resets 3pm (UTC)", now: newYear) == (try utc("2026-12-30T15:00:00Z")))
-    #expect(ClaudeUsage.resetDate(in: "resets 9:05am (UTC)", now: newYear) == (try utc("2026-12-31T09:05:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets Jan 2 at 12am (UTC)", now: newYear) == (try utc("2027-01-02T00:00:59Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets Jan 2, 2027 at 12pm (UTC)", now: newYear) == (try utc("2027-01-02T12:00:59Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 3pm (UTC)", now: newYear) == (try utc("2026-12-30T15:00:59Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 9:05am (UTC)", now: newYear) == (try utc("2026-12-31T09:05:59Z")))
     for bad in ["resets Feb 30 at 1pm (UTC)", "resets Dec 31 at 13pm (UTC)", "resets Dec 31 at 1pm (Nowhere/City)", "resets soon"] {
         #expect(ClaudeUsage.resetDate(in: bad, now: newYear) == nil, "\(bad)")
     }
     // 夏令时结束那天 1:30 出现两次：取后一次（美东标准时间）
     let fall = try utc("2027-11-07T04:00:00Z")
-    #expect(ClaudeUsage.resetDate(in: "resets Nov 7 at 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:00Z")))
-    #expect(ClaudeUsage.resetDate(in: "resets 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets Nov 7 at 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:59Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:59Z")))
     // 百分比的写法不认识就不显示，不能把 12,5% 读成 5%
     #expect(ClaudeUsage.parse(text: "Current session: 12,5% used · resets soon", now: newYear) == nil)
+    // 就在重置的那一分钟里：还没重置，也不能跳到明天
+    let sameMinute = try utc("2026-12-30T15:00:05Z")
+    #expect(ClaudeUsage.resetDate(in: "resets 3pm (UTC)", now: sameMinute) == (try utc("2026-12-30T15:00:59Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets Dec 30 at 3pm (UTC)", now: sameMinute) == (try utc("2026-12-30T15:00:59Z")))
+    // 剩 6.5% 不能因为小数误差少显示 1%
+    #expect(ClaudeUsage.parse(text: "Current session: 93.5% used", now: newYear)?.windows.first?.remainingFraction == 0.065)
     // 重置时间认不出来，剩余比例照样显示
     let q = try #require(ClaudeUsage.parse(text: "Current session: 12.5% used · resets soon", now: newYear))
     #expect(q.windows == [QuotaWindow(kind: .fiveHour, remainingFraction: 0.875, resetsAt: nil)])
@@ -69,12 +75,10 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
 }
 
 @Test func claudeCommandGetsNoToolsSettingsOrAPIKey() {
-    let args = ClaudeUsage.arguments
-    for option in ["--tools", "--setting-sources"] {
-        let index = args.firstIndex(of: option)
-        #expect(index != nil && args[index! + 1].isEmpty)
-    }
-    #expect(args.contains("--strict-mcp-config") && args.contains("--no-session-persistence"))
+    // 整条写死：少了任何一个限制都要报错
+    #expect(ClaudeUsage.arguments == ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
+                                      "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--safe-mode",
+                                      "--max-budget-usd", "0.01"])
     let env = ClaudeUsage.environment(home: URL(fileURLWithPath: "/Users/nobody"),
                                       inherited: ["ANTHROPIC_API_KEY": "k", "CLAUDECODE": "1", "USER": "nobody"])
     #expect(env["ANTHROPIC_API_KEY"] == nil && env["CLAUDECODE"] == nil)
@@ -95,11 +99,12 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     let tool = versions.appendingPathComponent("1.0")
     func put(_ text: String, _ name: String) throws { try Data(text.utf8).write(to: home.appendingPathComponent(name)) }
     func text(_ name: String) throws -> String { try String(contentsOf: home.appendingPathComponent(name), encoding: .utf8) }
-    try put("2.1.318 (Claude Code)\n", "version")
+    try put("2.1.329 (Claude Code)\n", "version")
     try put(#"{"loggedIn": true, "email": "someone@example.com", "subscriptionType": "max", "planTier": "max_20x"}"#, "auth")
     try put(wrapped(usageText), "answer")
     let script = """
     #!/bin/sh
+    echo "$1" >> "$HOME/order"
     case "$1" in
     --version) cat "$HOME/version" ;;
     auth) echo "$*" > "$HOME/auth-args"; cat "$HOME/auth"; exit 1 ;;
@@ -125,10 +130,13 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     #expect(env.contains("DISABLE_TELEMETRY=1\n") && env.contains("HOME=\(home.path)\n"))
     #expect(try text("cwd").hasSuffix("/var/empty\n"))
 
+    #expect(try text("order") == "--version\nauth\n-p\n")
+
     // 旧版、没登录：不去查用量
-    try FileManager.default.removeItem(at: home.appendingPathComponent("args"))
-    try put("2.1.317 (Claude Code)\n", "version")
+    for name in ["args", "order"] { try FileManager.default.removeItem(at: home.appendingPathComponent(name)) }
+    try put("2.1.328 (Claude Code)\n", "version")
     #expect(await reader.claude() == .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it."))))
+    #expect(try text("order") == "--version\n")
     try put("2.2.0 (Claude Code)\n", "version")
     try put(#"{"loggedIn": false}"#, "auth")
     #expect(await reader.claude() == .failure(.failed(tr("Claude Code 未登录", "Claude Code is not signed in"))))
@@ -151,43 +159,87 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     #expect(AIQuota.planLabel("") == nil && AIQuota.planLabel(nil) == nil)
 }
 
-/// 用签了名的替身走一遍：agy 要接在终端上，状态栏命令只留下套餐名，拿到后就结束它。
-@Test func geminiPlanComesFromTheStatusLine() async throws {
+private func makeAgyStandIn(_ body: String) throws -> (home: URL, reader: AIQuotaReader) {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("plan-" + UUID().uuidString, isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: home) }
     let tool = home.appendingPathComponent(".gemini/bin/agy")
     try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
     let script = """
     #!/bin/sh
-    echo $$ > "$HOME/pid"
     [ -t 0 ] && [ -t 1 ] && [ "$1" = "--settings" ] || exit 1
     command=$(printf %s "$2" | /usr/bin/plutil -extract statusLine.command raw -o - -)
-    echo '{"email":"someone@example.com"}' | /bin/sh -c "$command"
-    echo '{"email":"someone@example.com","plan_tier":"Google AI Ultra"}' | /bin/sh -c "$command"
-    exec /bin/sleep 60
+    show() { printf %s "$1" | /bin/sh -c "$command"; }
+    \(body)
     """
     try Data(script.utf8).write(to: tool)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-    var reader = AIQuotaReader(home: home)
-    #expect(await reader.geminiPlan() == nil)     // 签名不对：不运行
-    #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("pid").path))
-
     try adHocSignForTesting(tool, identifier: "agy-stand-in")
+    var reader = AIQuotaReader(home: home)
     reader.agyRequirement = #"identifier "agy-stand-in""#
-    let started = Date()
-    #expect(await reader.geminiPlan() == "Ultra")
-    #expect(Date().timeIntervalSince(started) < 11)
-    let pid = try #require(pid_t(String(contentsOf: home.appendingPathComponent("pid"), encoding: .utf8)
-        .trimmingCharacters(in: .whitespacesAndNewlines)))
-    try await Task.sleep(for: .milliseconds(300))
-    #expect(kill(pid, 0) == -1)
+    return (home, reader)
+}
 
-    // 取消后马上结束，不等到超时
-    let task = Task { [reader] in await reader.geminiPlan() }
+private func pid(in file: URL) -> pid_t? {
+    (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+}
+
+private func isGone(_ pid: pid_t) async -> Bool {
+    for _ in 0..<100 {
+        if kill(pid, 0) == -1 { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return false
+}
+
+/// 用签了名的替身走一遍：agy 要接在终端上，状态栏命令只留下套餐名，拿到后连同子进程一起结束。
+@Test func geminiPlanComesFromTheStatusLine() async throws {
+    var (home, reader) = try makeAgyStandIn("""
+    /bin/sh -c 'trap "" TERM HUP; echo $$ > "$HOME/child"; while :; do /bin/sleep 1; done' &
+    while [ ! -s "$HOME/child" ]; do /bin/sleep 0.05; done
+    show '{"email":"someone@example.com"}'
+    show '{"email":"someone@example.com","plan_tier":"Google AI Ultra"}'
+    echo $$ > "$HOME/pid"
+    exec /bin/sleep 60
+    """)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let trusted = reader.agyRequirement
+    reader.agyRequirement = AIQuotaReader.googleAgyRequirement
+    #expect(await reader.geminiPlan() == nil)     // 签名不对：不运行
+    #expect(pid(in: home.appendingPathComponent("child")) == nil)
+
+    reader.agyRequirement = trusted
+    #expect(await reader.geminiPlan() == "Ultra")
+    let child = try #require(pid(in: home.appendingPathComponent("child")))
+    #expect(await isGone(child))
+}
+
+@Test func geminiPlanIsReadEvenWhenAgyExitsAtOnceAndOnlyAsText() async throws {
+    let quick = try makeAgyStandIn(#"show '{"plan_tier":"Pro"}'; exit 0"#)
+    defer { try? FileManager.default.removeItem(at: quick.home) }
+    #expect(await quick.reader.geminiPlan() == "Pro")
+    let wrong = try makeAgyStandIn(#"show '{"plan_tier":true}'; exit 0"#)
+    defer { try? FileManager.default.removeItem(at: wrong.home) }
+    #expect(await wrong.reader.geminiPlan() == nil)
+}
+
+@Test func cancellingTheGeminiPlanEndsAgy() async throws {
+    let (home, reader) = try makeAgyStandIn(#"echo $$ > "$HOME/pid"; exec /bin/sleep 60"#)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let file = home.appendingPathComponent("pid")
+    let task = Task { await reader.geminiPlan() }
+    for _ in 0..<500 where pid(in: file) == nil { try await Task.sleep(for: .milliseconds(20)) }
+    let running = try #require(pid(in: file))
     task.cancel()
-    let cancelledAt = Date()
-    _ = await task.value
-    #expect(Date().timeIntervalSince(cancelledAt) < 6)
+    #expect(await task.value == nil)
+    #expect(kill(running, 0) == -1)   // 返回时已经结束，不是稍后才结束
+}
+
+/// 这次启动不能触发用户自己配的终端标题脚本；路径里有引号也不会被当成命令。
+@Test func geminiPlanSettingsTouchNothingElse() throws {
+    let text = try GeminiPlan.settings(output: "/tmp/it's here/plan")
+    let root = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: [String: Any]])
+    #expect(Set(root.keys) == ["statusLine", "title"])
+    #expect(root["title"]?["enabled"] as? Bool == false)
+    #expect((root["statusLine"]?["command"] as? String)?.contains(#"'/tmp/it'\''s here/plan'"#) == true)
 }
 
 @Test func geminiPlanNamesAreCleaned() {
@@ -223,6 +275,7 @@ func liveQuotaReaders() async throws {
             print("LIVE \(name): \(e)")
         }
     }
+    print("LIVE gemini plan: \(await reader.geminiPlan() ?? "-")")
     if let w = WiFiInfo.current() { print("LIVE wifi: on=\(w.poweredOn) connected=\(w.connected) rssi=\(w.rssi.map(String.init) ?? "-") std=\(w.standard ?? "-")") }
 }
 
