@@ -78,13 +78,20 @@ final class Prefs {
         applyLanguage()
     }
 
+    /// 系统首选语言是不是中文。要读系统全局的设置：Locale.preferredLanguages 会先给出下面 applyLanguage
+    /// 为本应用写的 AppleLanguages，从 English 改回「跟随系统」后就一直停在英文。
+    static func systemIsChinese(global: [String]?, fallback: [String]) -> Bool {
+        (global?.first ?? fallback.first ?? "en").hasPrefix("zh")
+    }
+
     private func applyLanguage() {
         switch language {
         case .chinese: isChinese = true
         case .english: isChinese = false
         case .system:
-            let first = Locale.preferredLanguages.first ?? "en"
-            isChinese = first.hasPrefix("zh")
+            isChinese = Self.systemIsChinese(
+                global: defaults.persistentDomain(forName: UserDefaults.globalDomain)?["AppleLanguages"] as? [String],
+                fallback: Locale.preferredLanguages)
         }
         PulseLanguage.isChinese = isChinese
         // 系统提供的菜单（编辑、窗口等）跟随 AppleLanguages，重启应用后生效。
