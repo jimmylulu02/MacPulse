@@ -83,8 +83,6 @@ enum SmartScanState: Equatable {
 @MainActor
 @Observable
 final class UIState {
-    /// 主窗口左侧目录里鼠标正停着的那一项。
-    var sidebarHover: AppSection?
     var junkExpanded: Set<JunkCategory> = []
     var junkConfirmPermanent = false
     var largeConfirmDelete = false

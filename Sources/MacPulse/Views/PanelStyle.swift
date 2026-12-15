@@ -47,6 +47,7 @@ struct PanelCard: ViewModifier {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .softHover(Self.shape)
             .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.regularMaterial),
                         in: Self.shape)
     }
@@ -83,7 +84,6 @@ private struct PanelButtonBody<Label: View>: View {
     var body: some View {
         let accent = environment.appAccent
         let enabled = environment.isEnabled
-        let glass: Glass = prominent ? .regular.tint(accent) : .regular
         let base = label
             .lineLimit(1)
             .foregroundStyle(prominent ? textOnAccent(accent) : .primary)
@@ -91,7 +91,7 @@ private struct PanelButtonBody<Label: View>: View {
             .frame(height: PanelButtonStyle.height)
             .contentShape(PanelCard.shape)
             .contentShape(.focusEffect, PanelCard.shape)
-            .glassEffect(glass.interactive(enabled), in: PanelCard.shape)
+            .hoverGlass(PanelCard.shape, tint: prominent ? accent : nil)
         Group {
             if let morph {
                 base.glassEffectID(morph.id, in: morph.namespace).glassEffectTransition(morph.transition)
@@ -107,6 +107,25 @@ private struct PanelButtonBody<Label: View>: View {
         let c = accent.resolve(in: environment)
         let l = 0.2126 * Double(c.linearRed) + 0.7152 * Double(c.linearGreen) + 0.0722 * Double(c.linearBlue)
         return AccentColor.needsDarkText(luminance: l) ? .black : .white
+    }
+}
+
+/// 面板里的小玻璃按钮（「测速」、返回）。自己画是为了让悬停的亮光画在玻璃里面。
+struct SmallGlassButtonStyle<S: Shape>: ButtonStyle {
+    let shape: S
+    let size: CGSize?
+    let morph: PanelButtonStyle.Morph
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, size == nil ? 10 : 0)
+            .frame(width: size?.width, height: size?.height ?? 22)
+            .contentShape(shape)
+            .contentShape(.focusEffect, shape)
+            .hoverGlass(shape)
+            .glassEffectID(morph.id, in: morph.namespace)
+            .glassEffectTransition(morph.transition)
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 

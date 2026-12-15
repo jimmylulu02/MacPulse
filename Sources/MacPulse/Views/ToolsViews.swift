@@ -149,6 +149,7 @@ struct SpeedTestCompact: View {
 
 /// 选测速走哪条网络：自动（系统当前用的）或只走 Wi-Fi。Wi-Fi 没连上时不显示。
 struct SpeedTestRoutePicker: View {
+    @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -159,6 +160,7 @@ struct SpeedTestRoutePicker: View {
                 Text("Wi-Fi").tag(true)
             }
             .pickerStyle(.segmented)
+            .tint(accent)
             .disabled(speed.running)
             .fixedSize()
         }

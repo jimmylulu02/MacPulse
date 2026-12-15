@@ -80,10 +80,8 @@ struct MenuBarPanel: View {
                 } label: {
                     Image(systemName: "chevron.left").fontWeight(.semibold).frame(width: 16, height: 16)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .glassEffectID(morphID(glassID), in: glass)
-                .glassEffectTransition(glassTransition)
+                .buttonStyle(SmallGlassButtonStyle(shape: Circle(), size: CGSize(width: 28, height: 28),
+                                                   morph: .init(id: morphID(glassID), namespace: glass, transition: glassTransition)))
                 .accessibilityLabel(L("返回", "Back"))
                 Text(title).font(.headline)
                 Spacer()
@@ -185,11 +183,8 @@ struct MenuBarPanel: View {
                         .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion)
                         .font(.caption)
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-                .buttonBorderShape(.capsule)
-                .glassEffectID(morphID(.speed), in: glass)
-                .glassEffectTransition(glassTransition)
+                .buttonStyle(SmallGlassButtonStyle(shape: Capsule(), size: nil,
+                                                   morph: .init(id: morphID(.speed), namespace: glass, transition: glassTransition)))
             }
             .frame(height: 24)
             // 按显示出来的文字触发动画：文字没变就不动，任何一边变了都会动
@@ -212,7 +207,7 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.info?.modelName ?? "Mac").font(.headline)
                 let n = model.attentionCount
-                Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "\(n) need attention"),
+                Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "Attention needed: \(n)"),
                       systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                     .font(.callout)
@@ -242,6 +237,9 @@ struct MenuBarPanel: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .padding(5)
+            .softHover(Circle(), strength: 0.1)
+            .padding(-5)
             .accessibilityLabel(L("设置和退出", "Settings and Quit"))
         }
     }

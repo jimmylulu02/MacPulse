@@ -55,7 +55,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .badge(badge.map { Text($0).monospacedDigit() })
             .listItemTint(accent)
-            .listRowBackground(SidebarHoverGlass(section: section))
+            .listRowBackground(SidebarHoverGlass(selected: model.selection == section))
             .tag(section)
     }
 
@@ -73,34 +73,6 @@ struct MainView: View {
         case .security: SecurityView()
         case .maintenance: MaintenanceView()
         }
-    }
-}
-
-/// 鼠标停在左侧目录某一项上时，这一行底下出现一块圆角毛玻璃；已选中的那一项本来就有底色，不再叠。
-private struct SidebarHoverGlass: View {
-    let section: AppSection
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let shown = model.ui.sidebarHover == section && model.selection != section
-        Color.clear
-            .contentShape(Rectangle())
-            .onHover { inside in
-                if inside {
-                    model.ui.sidebarHover = section
-                } else if model.ui.sidebarHover == section {
-                    model.ui.sidebarHover = nil
-                }
-            }
-            .background {
-                if shown {
-                    Color.clear
-                        .glassEffect(.regular, in: .rect(cornerRadius: 8, style: .continuous))
-                        .padding(.horizontal, 10)
-                        .transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.12), value: shown)
     }
 }
 
@@ -185,7 +157,7 @@ struct OverviewView: View {
             }
         } else {
             let n = model.attentionCount
-            Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "\(n) need attention"),
+            Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "Attention needed: \(n)"),
                   systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                 .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                 .fontWeight(.medium)
