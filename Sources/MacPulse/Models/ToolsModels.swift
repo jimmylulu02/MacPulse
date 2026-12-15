@@ -9,7 +9,7 @@ import PulseCore
 final class AIQuotaModel {
     typealias Fetch = @Sendable (AIProvider) async -> Result<AIQuota, AIQuotaError>
 
-    /// 同一个来源一分钟内不重复查（Claude 的接口有频率限制）。
+    /// 同一个来源一分钟内不重复查（各家的接口有频率限制）。
     static let throttleSeconds: Duration = .seconds(60)
 
     private(set) var results: [AIProvider: Result<AIQuota, AIQuotaError>] = [:]
@@ -76,7 +76,7 @@ final class AIQuotaModel {
         }
     }
 
-    /// 退出时用：取消所有正在进行的查询（agy 命令会跟着结束）。
+    /// 退出时用：取消所有正在进行的查询（agy、claude 命令会跟着结束）。
     func cancelAll() {
         shuttingDown = true
         for task in tasks.values { task.cancel() }
@@ -138,7 +138,7 @@ final class AIQuotaModel {
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {
         switch (error, provider) {
         case (.notInstalled, .claude):
-            return L("请先登录 Claude Code", "Sign in to Claude Code first")
+            return L("未找到 Claude Code 命令（claude）", "The Claude Code command (claude) was not found")
         case (.notInstalled, .codex):
             return L("此 Mac 上未找到 Codex", "Codex was not found on this Mac")
         case (.notInstalled, .gemini):

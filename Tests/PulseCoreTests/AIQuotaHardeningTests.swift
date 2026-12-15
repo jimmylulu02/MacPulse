@@ -4,8 +4,8 @@ import Security
 import Testing
 @testable import PulseCore
 
-// AI 额度读取的加固：agy 运行前的检查、命令的取消和超时、Claude 请求、Codex 日志。
-// 全部用临时文件和假的网络，不碰真的 agy、钥匙串和 Anthropic。
+// AI 额度读取的加固：agy 运行前的检查、命令的取消和超时、Codex 日志。
+// 全部用临时文件，不碰真的 agy 和 claude。
 
 private let hardeningNow = Date(timeIntervalSince1970: 1_797_230_000)
 
@@ -211,169 +211,6 @@ private func readPID(_ url: URL) -> pid_t? {
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 
-// MARK: - A3 Claude 请求
-
-/// 线程安全的记录本，给假的网络协议用。
-private final class RequestLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var urls: [URL] = []
-    private var authorizations: [String?] = []
-    func record(_ request: URLRequest) {
-        lock.withLock {
-            if let url = request.url { urls.append(url) }
-            authorizations.append(request.value(forHTTPHeaderField: "Authorization"))
-        }
-    }
-    var hosts: [String] { lock.withLock { urls.compactMap(\.host) } }
-    var sentAuthorization: [String?] { lock.withLock { authorizations } }
-}
-
-private let usageJSON = #"{"five_hour":{"utilization":20,"resets_at":"2026-12-14T09:00:00Z"},"seven_day":{"utilization":50,"resets_at":"2026-12-19T00:00:00Z"}}"#
-
-/// 访问 api.anthropic.com 时回一个 302，转到别的网站；别的网站回正常的额度数据。
-private final class RedirectingUsageStub: URLProtocol, @unchecked Sendable {
-    static let log = RequestLog()
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.log.record(request)
-        let url = request.url!
-        if url.host == "api.anthropic.com" {
-            let target = URL(string: "https://elsewhere.invalid/collect")!
-            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
-                                           headerFields: ["Location": target.absoluteString])!
-            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocolDidFinishLoading(self)
-        } else {
-            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(usageJSON.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() {}
-}
-
-/// 正常回额度数据。
-private final class OKUsageStub: URLProtocol, @unchecked Sendable {
-    static let log = RequestLog()
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.log.record(request)
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(usageJSON.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-
-/// 一直不回应。
-private final class HangingUsageStub: URLProtocol, @unchecked Sendable {
-    static let log = RequestLog()
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.log.record(request) }
-    override func stopLoading() {}
-}
-
-private func stubbedConfiguration(_ stub: AnyClass) -> URLSessionConfiguration {
-    let configuration = ClaudeUsage.makeConfiguration()
-    configuration.protocolClasses = [stub]
-    return configuration
-}
-
-private var fakeCredentials: ClaudeUsage.Credentials {
-    ClaudeUsage.Credentials(accessToken: "fake-test-token", expiresAt: nil, plan: "pro")
-}
-
-@Test func claudeUsageSessionCachesNothingAndBoundsTheWholeRequest() {
-    let configuration = ClaudeUsage.makeConfiguration()
-    #expect(configuration.urlCache == nil)
-    #expect(configuration.httpCookieStorage == nil)
-    #expect(configuration.timeoutIntervalForRequest == 15)
-    #expect(configuration.timeoutIntervalForResource == 20)
-}
-
-@Test func claudeUsageRedirectDelegateRefusesEveryRedirect() async {
-    let session = URLSession(configuration: .ephemeral)
-    defer { session.invalidateAndCancel() }
-    let task = session.dataTask(with: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
-    let response = HTTPURLResponse(url: task.originalRequest!.url!, statusCode: 302, httpVersion: "HTTP/1.1",
-                                   headerFields: ["Location": "https://elsewhere.invalid/"])!
-    let followed: URLRequest?? = await withCheckedContinuation { continuation in
-        RefuseRedirects().urlSession(session, task: task, willPerformHTTPRedirection: response,
-                                     newRequest: URLRequest(url: URL(string: "https://elsewhere.invalid/")!)) {
-            continuation.resume(returning: .some($0))
-        }
-    }
-    #expect(followed == .some(nil))
-}
-
-@Test func claudeUsageDoesNotFollowARedirect() async throws {
-    // 先确认假网络真的会重定向：普通会话会跟过去。
-    // 假网络在发出重定向后还会直接给出 302 响应，两者谁先被处理不一定，所以多试几次，有一次跟过去就行。
-    let control = URLSession(configuration: stubbedConfiguration(RedirectingUsageStub.self))
-    defer { control.invalidateAndCancel() }
-    var followedOnce = false
-    for _ in 0..<10 where !followedOnce {
-        let (_, controlResponse) = try await control.data(from: URL(string: "https://api.anthropic.com/control")!)
-        followedOnce = controlResponse.url?.host == "elsewhere.invalid"
-    }
-    #expect(followedOnce)
-    let before = RedirectingUsageStub.log.hosts.filter { $0 == "elsewhere.invalid" }.count
-
-    let result = await ClaudeUsage.query(fakeCredentials, now: hardeningNow,
-                                         configuration: stubbedConfiguration(RedirectingUsageStub.self))
-    #expect(result == .failure(.failed(try #require(ClaudeUsage.statusProblem(302)))))
-    // 带登录信息的请求没有被转到别的网站
-    #expect(RedirectingUsageStub.log.hosts.filter { $0 == "elsewhere.invalid" }.count == before)
-}
-
-@Test func claudeUsageReadsAStubbedAnswer() async throws {
-    let result = await ClaudeUsage.query(fakeCredentials, now: hardeningNow,
-                                         configuration: stubbedConfiguration(OKUsageStub.self))
-    let quota = try result.get()
-    #expect(quota.provider == .claude && quota.plan == "pro")
-    #expect(quota.windows.map(\.kind) == [.fiveHour, .weekly])
-    #expect(OKUsageStub.log.hosts == ["api.anthropic.com"])
-    #expect(OKUsageStub.log.sentAuthorization == ["Bearer fake-test-token"])
-}
-
-@Test func claudeUsageReportsCancellationInsteadOfANetworkProblem() async throws {
-    let task = Task {
-        await ClaudeUsage.query(fakeCredentials, now: hardeningNow,
-                                configuration: stubbedConfiguration(HangingUsageStub.self))
-    }
-    _ = await eventually(timeout: 10) { !HangingUsageStub.log.hosts.isEmpty }
-    let cancelledAt = Date()
-    task.cancel()
-    let result = await task.value
-    #expect(result == .failure(.failed(ClaudeUsage.cancelledMessage)))
-    #expect(Date().timeIntervalSince(cancelledAt) < 15)
-}
-
-@Test func claudeUsageRecognisesCancellationErrors() {
-    #expect(ClaudeUsage.isCancellation(CancellationError()))
-    #expect(ClaudeUsage.isCancellation(URLError(.cancelled)))
-    #expect(!ClaudeUsage.isCancellation(URLError(.notConnectedToInternet)))
-    #expect(!ClaudeUsage.isCancellation(URLError(.timedOut)))
-}
-
-@Test func claudeUsageExplainsHTTPStatuses() throws {
-    #expect(ClaudeUsage.statusProblem(200) == nil)
-    let redirect = try #require(ClaudeUsage.statusProblem(302))
-    #expect(ClaudeUsage.statusProblem(301) == redirect && ClaudeUsage.statusProblem(307) == redirect)
-    #expect(ClaudeUsage.statusProblem(401) == ClaudeUsage.expiredMessage)
-    #expect(ClaudeUsage.statusProblem(403) == ClaudeUsage.expiredMessage)
-    #expect(ClaudeUsage.statusProblem(429) == tr("查询过于频繁，请稍后重试", "Too many requests. Try again later."))
-    #expect(ClaudeUsage.statusProblem(500)?.contains("500") == true)
-    // 错误文案里不出现登录信息
-    #expect(![200, 302, 401, 429, 500].compactMap(ClaudeUsage.statusProblem).contains { $0.contains("fake-test-token") })
-}
-
 @Test func quotaNumbersRejectBooleansAndNonFiniteValues() {
     #expect(AIQuotaReader.number(NSNumber(value: true)) == nil)
     #expect(AIQuotaReader.number(NSNumber(value: false)) == nil)
@@ -384,25 +221,6 @@ private var fakeCredentials: ClaudeUsage.Credentials {
     #expect(AIQuotaReader.number(NSNumber(value: 0)) == 0)
     #expect(AIQuotaReader.number(NSNumber(value: 1)) == 1)
     #expect(AIQuotaReader.number(NSNumber(value: 42.5)) == 42.5)
-}
-
-@Test func claudeUsageIgnoresBooleanUtilization() throws {
-    let now = try #require(ClaudeUsage.parseDate("2026-12-14T08:00:00Z"))
-    let json = Data(#"{"five_hour":{"utilization":true,"resets_at":"2026-12-14T09:00:00Z"},"seven_day":{"utilization":41,"resets_at":"2026-12-19T00:00:00Z"}}"#.utf8)
-    let quota = try #require(ClaudeUsage.parse(json: json, now: now, plan: nil))
-    #expect(quota.windows.map(\.kind) == [.weekly])
-    #expect(ClaudeUsage.parse(json: Data(#"{"five_hour":{"utilization":false}}"#.utf8), now: now, plan: nil) == nil)
-}
-
-@Test func claudeCredentialsIgnoreABooleanOrTextExpiry() throws {
-    for expiry in ["true", "false", #""1797300000000""#] {
-        let data = Data(#"{"claudeAiOauth":{"accessToken":"tok","expiresAt":\#(expiry)}}"#.utf8)
-        let credentials = try #require(ClaudeUsage.parseCredentials(data))
-        #expect(credentials.accessToken == "tok")
-        #expect(credentials.expiresAt == nil)
-    }
-    let valid = Data(#"{"claudeAiOauth":{"accessToken":"tok","expiresAt":1797300000000}}"#.utf8)
-    #expect(try #require(ClaudeUsage.parseCredentials(valid)).expiresAt == Date(timeIntervalSince1970: 1_797_300_000))
 }
 
 // MARK: - A6 Codex 额度窗口

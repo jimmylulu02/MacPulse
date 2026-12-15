@@ -9,6 +9,9 @@ struct SystemCommand: Equatable, Sendable {
 
     let executable: String
     let arguments: [String]
+    /// 不填就沿用 App 自己的环境变量和当前目录。
+    var environment: [String: String]? = nil
+    var directory: String? = nil
 
     /// 新加的三个选项默认都关着，关着时和原来的行为完全一样：
     /// - discardStandardError：错误输出直接丢掉，不混进 output（例如要解析 JSON 时）。
@@ -52,8 +55,10 @@ struct SystemCommand: Equatable, Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = discardStandardError ? FileHandle.nullDevice : pipe
+        if let environment { process.environment = environment }
+        if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true) }
         if englishOutput {
-            var environment = ProcessInfo.processInfo.environment
+            var environment = self.environment ?? ProcessInfo.processInfo.environment
             environment["LC_ALL"] = "C"
             process.environment = environment
         }

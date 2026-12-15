@@ -370,7 +370,7 @@ private struct AccentPicker: View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 8) {
                 ForEach(choices) { swatch($0) }
-                ColorPicker(L("自定颜色", "Custom"), selection: Binding(
+                ColorPicker(L("选取颜色", "Choose Color"), selection: Binding(
                     get: { Color(nsColor: AccentColor.parse(prefs.customAccentHex) ?? prefs.accentNSColor) },
                     set: { picked in
                         guard let hex = AccentColor.hex(NSColor(picked)) else { return }
@@ -378,7 +378,7 @@ private struct AccentPicker: View {
                         prefs.accent = .custom
                     }), supportsOpacity: false)
                     .labelsHidden()
-                    .help(L("自定颜色", "Custom"))
+                    .help(L("选取颜色", "Choose Color"))
             }
             Text(prefs.accent.label).font(.callout).foregroundStyle(.secondary)
         }

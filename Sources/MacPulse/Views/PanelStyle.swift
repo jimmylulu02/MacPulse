@@ -106,7 +106,7 @@ private struct PanelButtonBody<Label: View>: View {
     private func textOnAccent(_ accent: Color) -> Color {
         let c = accent.resolve(in: environment)
         let l = 0.2126 * Double(c.linearRed) + 0.7152 * Double(c.linearGreen) + 0.0722 * Double(c.linearBlue)
-        return AccentColor.needsDarkText(luminance: l) ? .black : .white
+        return AccentColor.needsDarkText(luminance: l, custom: environment.accentIsCustom) ? .black : .white
     }
 }
 

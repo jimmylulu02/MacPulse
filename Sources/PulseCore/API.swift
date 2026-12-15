@@ -118,7 +118,7 @@ public struct BatteryStatus: Sendable, Equatable {
 public struct NetworkUsage: Sendable, Equatable {
     public var downloadBytesPerSecond: Double
     public var uploadBytesPerSecond: Double
-    public var totalReceived: UInt64        // 开机以来，物理网卡合计
+    public var totalReceived: UInt64        // 现有物理网卡的累计值；拔掉的网卡不算在内
     public var totalSent: UInt64
     public var primaryInterface: String?    // 例如 "en0"
     public var localIPv4: String?

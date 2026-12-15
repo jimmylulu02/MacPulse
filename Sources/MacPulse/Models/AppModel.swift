@@ -329,8 +329,8 @@ final class AppModel {
                 title: m.pressure != .normal
                     ? L("内存压力\(m.pressure.label)，交换已用 \(Fmt.memory(m.swapUsed))",
                         "Memory pressure is \(m.pressure.label.lowercased()), \(Fmt.memory(m.swapUsed)) swap used")
-                    : L("可用内存不足，交换已用 \(Fmt.memory(m.swapUsed))",
-                        "Available memory is low, \(Fmt.memory(m.swapUsed)) swap used"),
+                    : L("交换内存用量较高，已用 \(Fmt.memory(m.swapUsed))",
+                        "Swap usage is high, \(Fmt.memory(m.swapUsed)) used"),
                 actionTitle: L("查看占用最高的应用", "View Top Apps"), target: .monitor, settingsURL: nil))
         }
         if let b = snapshot?.battery, let h = b.health, h < 0.8 {
@@ -377,7 +377,7 @@ final class AppModel {
         if security?.fullDiskAccess == false {
             list.append(HealthIssue(id: "fda", severity: .info,
                                     title: L("未开启完全磁盘访问权限，部分位置无法扫描", "Full Disk Access is off. Some locations cannot be scanned."),
-                                    actionTitle: L("开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
+                                    actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
         let order: [HealthIssue.Severity] = [.critical, .warning, .info]
         return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }

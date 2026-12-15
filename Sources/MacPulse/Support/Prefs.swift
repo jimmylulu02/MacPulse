@@ -76,7 +76,8 @@ final class Prefs {
         menuBarMetric = MenuBarMetric(rawValue: defaults.string(forKey: "menuBarMetric") ?? "") ?? .cpu
         let hex = defaults.string(forKey: "customAccentHex") ?? ""
         customAccentHex = AccentColor.parse(hex) == nil ? "" : hex
-        accent = AccentChoice(rawValue: defaults.string(forKey: "accent") ?? "") ?? .system
+        // 选的是自定颜色、颜色却读不出来时，连选项一起回到跟随系统
+        accent = AccentChoice.stored(defaults.string(forKey: "accent"), customHex: hex)
         // 只接受设置里提供的选项，别的值（手改 defaults、旧版本）一律回到默认
         let interval = defaults.double(forKey: "refreshInterval")
         refreshInterval = Self.refreshOptions.contains(interval) ? interval : 2

@@ -10,6 +10,11 @@ enum AccentChoice: String, CaseIterable, Identifiable {
     /// 设置里排成一行的色块（自选颜色另有取色器）。
     static let swatches: [AccentChoice] = allCases.filter { $0 != .custom }
 
+    static func stored(_ raw: String?, customHex: String) -> AccentChoice {
+        let choice = raw.flatMap(AccentChoice.init(rawValue:)) ?? .system
+        return choice == .custom && AccentColor.parse(customHex) == nil ? .system : choice
+    }
+
     var label: String {
         switch self {
         case .system: return L("跟随系统", "Match System")
@@ -78,18 +83,30 @@ enum AccentColor {
         }
     }
 
-    static func adjusted(_ color: NSColor, dark: Bool) -> NSColor {
+    /// 链接文字用的配色：比图形要求高，浅色界面里压暗、深色界面里提亮，黄色和浅灰才读得清。
+    static func text(_ color: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var resolved = color
+            appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
+            return adjusted(resolved, dark: dark, minimum: 0.2, maximum: 0.22)
+        }
+    }
+
+    static func adjusted(_ color: NSColor, dark: Bool, minimum: Double = darkModeMinimum,
+                         maximum: Double = lightModeMaximum) -> NSColor {
         let target: NSColor = dark ? .white : .black
         for step in 0...20 {
             guard let c = color.usingColorSpace(.sRGB)?.blended(withFraction: CGFloat(step) / 20, of: target) else { return color }
             let l = luminance(c)
-            if dark ? l >= darkModeMinimum : l <= lightModeMaximum { return c }
+            if dark ? l >= minimum : l <= maximum { return c }
         }
         return color
     }
 
-    /// 实心按钮上的文字：底色很亮（黄色、浅色）时用黑字，其余用白字，和系统按钮一致。
-    static func needsDarkText(luminance: Double) -> Bool { luminance > 0.55 }
+    /// 实心按钮上的文字：系统那几种颜色和系统按钮一致，只有黄色用黑字；
+    /// 自选颜色没有现成的搭配，白字对比度不到 3:1 就换黑字。
+    static func needsDarkText(luminance: Double, custom: Bool) -> Bool { luminance > (custom ? 0.3 : 0.55) }
 
     /// 双线图的第二条线：平时用橙色；配色本身接近橙色（红、橙、黄）时换成蓝色，两条线才分得开。
     static func usesBlueCompanion(_ color: NSColor) -> Bool {
@@ -106,7 +123,24 @@ private struct AccentCompanionKey: EnvironmentKey {
     static let defaultValue = Color.orange
 }
 
+private struct AccentTextKey: EnvironmentKey {
+    static let defaultValue = Color.accentColor
+}
+
+private struct AccentIsCustomKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// 链接文字的颜色：配色调到读得清为止。
+    var accentText: Color {
+        get { self[AccentTextKey.self] }
+        set { self[AccentTextKey.self] = newValue }
+    }
+    var accentIsCustom: Bool {
+        get { self[AccentIsCustomKey.self] }
+        set { self[AccentIsCustomKey.self] = newValue }
+    }
     /// 用户选的配色。代码里不要直接用 Color.accentColor，那是系统的强调色，不跟设置走。
     var appAccent: Color {
         get { self[AppAccentKey.self] }
@@ -126,7 +160,7 @@ struct AccentLinkStyle: ButtonStyle {
 
 private struct AccentLinkLabel: View {
     let configuration: ButtonStyleConfiguration
-    @Environment(\.appAccent) private var accent
+    @Environment(\.accentText) private var accent
 
     var body: some View {
         configuration.label
@@ -147,6 +181,8 @@ struct AppAccent: ViewModifier {
         let color = prefs.accentNSColor
         content
             .environment(\.appAccent, Color(nsColor: color))
+            .environment(\.accentText, Color(nsColor: AccentColor.text(color)))
+            .environment(\.accentIsCustom, prefs.accent == .custom)
             .environment(\.accentCompanion, AccentColor.usesBlueCompanion(color) ? .blue : .orange)
             // 跟随系统时不设，控件保持系统原样
             .tint(tints && prefs.accent != .system ? Color(nsColor: color) : nil)

@@ -8,6 +8,9 @@ public struct AIQuotaReader: Sendable {
     let home: URL
     /// agy 必须满足的代码签名要求。测试里换成临时签名的替身。
     var agyRequirement = AIQuotaReader.googleAgyRequirement
+    /// claude 必须满足的代码签名要求，以及 ~/.local/bin 之外还会看的位置。测试里换掉。
+    var claudeRequirement = ClaudeUsage.anthropicRequirement
+    var claudeSystemPaths = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
     /// 遍历 ~/.codex/sessions 时最多看这么多项，目录再大也不会一直扫下去。
     var codexEntryLimit = 20_000
 
@@ -260,10 +263,9 @@ public struct AIQuotaReader: Sendable {
         return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), compiled) == errSecSuccess
     }
 
-    /// Claude：用 Claude Code 存在钥匙串里的登录信息查 /usage 用的接口（见 ClaudeUsage）。
-    /// 第一次调用时 macOS 会问是否允许读取那条钥匙串项目。
+    /// Claude：运行本机的 Claude Code 命令查 /usage（见 ClaudeUsage）。运行前的检查和 agy 一样。
     public func claude(now: Date = Date()) async -> Result<AIQuota, AIQuotaError> {
-        await ClaudeUsage.fetch(now: now)
+        await ClaudeUsage.fetch(home: home, systemPaths: claudeSystemPaths, requirement: claudeRequirement, now: now)
     }
 
     /// 解析 Codex 会话日志里的一行（含 "rate_limits"）。不是额度记录时返回 nil。
@@ -441,7 +443,7 @@ public struct AIQuotaReader: Sendable {
             ?? text.wholeMatch(of: Date.ISO8601FormatStyle())?.output
     }
 
-    private static func quotaWindow(_ kind: QuotaWindowKind, remaining: Double,
+    static func quotaWindow(_ kind: QuotaWindowKind, remaining: Double,
                                     reset: Date?, now: Date) -> QuotaWindow {
         if let reset, reset <= now {
             return QuotaWindow(kind: kind, remainingFraction: 1, resetsAt: nil)

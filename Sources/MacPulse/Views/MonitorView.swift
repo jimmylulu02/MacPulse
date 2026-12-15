@@ -275,8 +275,8 @@ struct MonitorDetailCards {
         let network = [
             Row(key: L("接口", "Interface"), value: [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")),
             Row(key: L("本机 IP", "Local IP"), value: s.network.localIPv4 ?? "—"),
-            Row(key: L("开机后已接收", "Received Since Startup"), value: Fmt.bytes(s.network.totalReceived)),
-            Row(key: L("开机后已发送", "Sent Since Startup"), value: Fmt.bytes(s.network.totalSent)),
+            Row(key: L("累计接收", "Total Received"), value: Fmt.bytes(s.network.totalReceived)),
+            Row(key: L("累计发送", "Total Sent"), value: Fmt.bytes(s.network.totalSent)),
         ]
         if let b = s.battery {
             systemTitle = L("电池", "Battery")

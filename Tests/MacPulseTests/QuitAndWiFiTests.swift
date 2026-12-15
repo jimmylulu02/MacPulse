@@ -4,7 +4,7 @@ import Testing
 @testable import PulseCore
 
 // 退出前收尾（测速、AI 额度查询）和 Wi-Fi 读数的先后顺序。
-// 全部用假的测速、假的查询和假的 Wi-Fi 读数，不会真的测速、读钥匙串或运行 agy。
+// 全部用假的测速、假的查询和假的 Wi-Fi 读数，不会真的测速、运行 agy 或 claude。
 
 @MainActor
 private func makeDefaults() throws -> (UserDefaults, String) {

@@ -2,45 +2,124 @@ import Foundation
 import Testing
 @testable import PulseCore
 
-@Test func claudeUsageIsParsed() throws {
-    let json = Data("""
-    {"five_hour":{"utilization":23.5,"resets_at":"2026-12-14T09:00:00.123456+00:00"},
-     "seven_day":{"utilization":41,"resets_at":"2026-12-19T00:00:00+00:00"},
-     "seven_day_opus":null,"extra_usage":{"is_enabled":false}}
-    """.utf8)
-    let now = try #require(ClaudeUsage.parseDate("2026-12-14T08:00:00Z"))
-    let q = try #require(ClaudeUsage.parse(json: json, now: now, plan: "max"))
-    #expect(q.provider == .claude && q.plan == "max")
+private func utc(_ text: String) throws -> Date {
+    try Date(text, strategy: .iso8601)
+}
+
+/// claude -p "/usage" 在这台 Mac 上真实打印的内容（数字之外的部分原样）。
+private let usageText = """
+You are currently using your subscription to power your Claude Code usage
+
+Current session: 31% used · resets Dec 15 at 2:10pm (America/Chicago)
+Current week (all models): 45% used · resets Dec 17 at 8pm (America/Chicago)
+Current week (Fable): 7% used · resets Dec 17 at 8pm (America/Chicago)
+
+What's contributing to your usage?
+  87%  Review sessions active over many hours
+"""
+
+private func wrapped(_ text: String, isError: Bool = false) throws -> String {
+    let data = try JSONSerialization.data(withJSONObject: ["type": "result", "is_error": isError, "result": text])
+    return String(decoding: data, as: UTF8.self)
+}
+
+@Test func claudeUsageTextIsParsed() throws {
+    let now = try utc("2026-12-15T16:00:00Z")
+    let q = try ClaudeUsage.parse(output: wrapped(usageText), now: now).get()
+    #expect(q.provider == .claude && q.asOf == now)
     #expect(q.windows.map(\.kind) == [.fiveHour, .weekly])
-    #expect(abs(q.windows[0].remainingFraction - 0.765) < 0.0001)
-    #expect(abs(q.windows[1].remainingFraction - 0.59) < 0.0001)
-    #expect(q.windows[1].resetsAt == ClaudeUsage.parseDate("2026-12-19T00:00:00Z"))
-    // 5 小时窗口已经重置
-    let later = try #require(ClaudeUsage.parseDate("2026-12-14T10:00:00Z"))
-    let r = try #require(ClaudeUsage.parse(json: json, now: later, plan: nil))
-    #expect(r.windows[0].remainingFraction == 1 && r.windows[0].resetsAt == nil)
-    // 窗口缺失、格式不对
-    #expect(ClaudeUsage.parse(json: Data("{\"five_hour\":null}".utf8), now: now, plan: nil) == nil)
-    #expect(ClaudeUsage.parse(json: Data("not json".utf8), now: now, plan: nil) == nil)
+    #expect(abs(q.windows[0].remainingFraction - 0.69) < 0.0001)
+    #expect(abs(q.windows[1].remainingFraction - 0.55) < 0.0001)
+    #expect(q.windows[0].resetsAt == (try utc("2026-12-15T20:10:00Z")))
+    #expect(q.windows[1].resetsAt == (try utc("2026-12-18T02:00:00Z")))
+    // 重置时间已经过了：按已重置算
+    let later = try #require(ClaudeUsage.parse(text: usageText, now: utc("2026-12-15T21:00:00Z")))
+    #expect(later.windows[0].remainingFraction == 1 && later.windows[0].resetsAt == nil)
 }
 
-@Test func claudeCredentialsAreParsedWithoutKeepingExtraFields() throws {
-    let data = Data("""
-    {"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref","expiresAt":1797300000000,"scopes":["user:inference"],"subscriptionType":"max"}}
-    """.utf8)
-    let c = try #require(ClaudeUsage.parseCredentials(data))
-    #expect(c.accessToken == "tok" && c.plan == "max")
-    #expect(c.expiresAt == Date(timeIntervalSince1970: 1_797_300_000))
-    #expect(ClaudeUsage.parseCredentials(Data("{\"claudeAiOauth\":{\"accessToken\":\"\"}}".utf8)) == nil)
-    #expect(ClaudeUsage.parseCredentials(Data("{}".utf8)) == nil)
+@Test func claudeResetTimesWithoutAYearOrDate() throws {
+    let newYear = try utc("2026-12-30T12:00:00Z")
+    #expect(ClaudeUsage.resetDate(in: "resets Jan 2 at 12am (UTC)", now: newYear) == (try utc("2027-01-02T00:00:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets Jan 2, 2027 at 12pm (UTC)", now: newYear) == (try utc("2027-01-02T12:00:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 3pm (UTC)", now: newYear) == (try utc("2026-12-30T15:00:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 9:05am (UTC)", now: newYear) == (try utc("2026-12-31T09:05:00Z")))
+    for bad in ["resets Feb 30 at 1pm (UTC)", "resets Dec 31 at 13pm (UTC)", "resets Dec 31 at 1pm (Nowhere/City)", "resets soon"] {
+        #expect(ClaudeUsage.resetDate(in: bad, now: newYear) == nil, "\(bad)")
+    }
+    // 重置时间认不出来，剩余比例照样显示
+    let q = try #require(ClaudeUsage.parse(text: "Current session: 12.5% used · resets soon", now: newYear))
+    #expect(q.windows == [QuotaWindow(kind: .fiveHour, remainingFraction: 0.875, resetsAt: nil)])
 }
 
-/// 手动检查：MP_LIVE=1 swift test --filter liveQuotaReaders 读这台 Mac 上真实的 Codex 和 Gemini 额度（只读）。
-/// Claude 那项会弹钥匙串授权，不在这里跑。
+@Test func claudeProblemsAreExplained() throws {
+    let now = Date()
+    // 没登录时 claude 真实打印的内容
+    let signedOut = "Estimated cost:        $0.0000\nTotal duration (API):  0s\nUsage:                 0 input, 0 output"
+    #expect(ClaudeUsage.parse(output: try wrapped(signedOut), now: now) == .failure(.failed(ClaudeUsage.signedOutMessage)))
+    let unreadable = Result<AIQuota, AIQuotaError>.failure(.failed(ClaudeUsage.unreadableMessage))
+    #expect(ClaudeUsage.parse(output: try wrapped(usageText, isError: true), now: now) == unreadable)
+    #expect(ClaudeUsage.parse(output: try wrapped("something new"), now: now) == unreadable)
+    #expect(ClaudeUsage.parse(output: "not json", now: now) == unreadable)
+}
+
+@Test func claudeCommandGetsNoToolsSettingsOrAPIKey() {
+    let args = ClaudeUsage.arguments
+    for option in ["--tools", "--setting-sources"] {
+        let index = args.firstIndex(of: option)
+        #expect(index != nil && args[index! + 1].isEmpty)
+    }
+    #expect(args.contains("--strict-mcp-config") && args.contains("--no-session-persistence"))
+    let env = ClaudeUsage.environment(home: URL(fileURLWithPath: "/Users/nobody"),
+                                      inherited: ["ANTHROPIC_API_KEY": "k", "CLAUDECODE": "1", "USER": "nobody"])
+    #expect(env["ANTHROPIC_API_KEY"] == nil && env["CLAUDECODE"] == nil)
+    #expect(env["USER"] == "nobody" && env["HOME"] == "/Users/nobody")
+}
+
+/// 用签了名的替身走一遍：~/.local/bin/claude 是指向某个版本的链接。不运行真的 claude。
+@Test func claudeIsRunThroughItsVersionLinkOnlyWhenTrusted() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("claude-" + UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    var reader = AIQuotaReader(home: home)
+    reader.claudeSystemPaths = []
+    reader.claudeRequirement = #"identifier "claude-stand-in""#
+    #expect(await reader.claude() == .failure(.notInstalled))
+
+    let versions = home.appendingPathComponent("versions"), bin = home.appendingPathComponent(".local/bin")
+    for directory in [versions, bin] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+    let tool = versions.appendingPathComponent("1.0")
+    let answer = home.appendingPathComponent("answer.json")
+    try Data(wrapped(usageText).utf8).write(to: answer)
+    // 当前目录不对、或者参数不对就不回答
+    try Data("#!/bin/sh\n[ \"$(pwd -P)\" = \"$(cd /var/empty && pwd -P)\" ] && [ \"$1 $2\" = \"-p /usage\" ] && cat \"$HOME/answer.json\"\n".utf8).write(to: tool)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("claude"), withDestinationURL: tool)
+
+    // 没有签名：不运行
+    guard case .failure(.failed(let reason)) = await reader.claude() else { Issue.record("ran an unsigned file"); return }
+    #expect(reason != ClaudeUsage.unreadableMessage)
+    try adHocSignForTesting(tool, identifier: "claude-stand-in")
+    #expect(try await reader.claude(now: utc("2026-12-15T16:00:00Z")).get().windows.count == 2)
+}
+
+/// MacPulse 自己不读钥匙串：每次打包签名都变，读别的 App 的项目会一直要密码。
+@Test func nothingReadsTheKeychain() throws {
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+    var count = 0
+    for case let file as URL in files where file.pathExtension == "swift" {
+        count += 1
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("SecItem") && !text.contains("find-generic-password"), "\(file.lastPathComponent)")
+    }
+    #expect(count > 10)
+}
+
+/// 手动检查：MP_LIVE=1 swift test --filter liveQuotaReaders 读这台 Mac 上真实的额度（只读）。
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MP_LIVE"] != nil))
 func liveQuotaReaders() async throws {
     let reader = AIQuotaReader()
-    for (name, result) in [("codex", await reader.codex()), ("gemini", await reader.gemini())] {
+    for (name, result) in [("codex", await reader.codex()), ("gemini", await reader.gemini()), ("claude", await reader.claude())] {
         switch result {
         case .success(let q):
             print("LIVE \(name): " + q.windows.map { "\($0.kind.rawValue) \(Int(($0.remainingFraction * 100).rounded()))% left, resets \($0.resetsAt.map { "\($0)" } ?? "-")" }.joined(separator: "; ") + " plan=\(q.plan ?? "-") asOf=\(q.asOf)")

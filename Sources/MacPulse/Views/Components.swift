@@ -49,9 +49,17 @@ struct LevelBar: View {
 
     var body: some View {
         let v = min(1, max(0, value))
-        Gauge(value: v) { EmptyView() }
-            .gaugeStyle(.linearCapacity)
-            .tint((tone ?? Tone.load(v)).color)
+        // 不用系统的 Gauge：它在 macOS 上能用鼠标拖动，拖完就和旁边的数字对不上了
+        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        shape.fill(.fill.secondary)
+            .overlay(alignment: .leading) {
+                GeometryReader { g in
+                    Rectangle().fill((tone ?? Tone.load(v)).color).frame(width: g.size.width * v)
+                }
+            }
+            .clipShape(shape)
+            .frame(height: 16)
+            .accessibilityElement()
             .accessibilityValue(Fmt.percent(v))
     }
 }

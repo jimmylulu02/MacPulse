@@ -59,15 +59,17 @@ import Testing
 
     /// 界面用系统那样的正式说法：「无法读取」，不写「读不了」；英文不用缩写。
     static let casualChinese = ["不了", "没能", "没删", "不上", "不懂", "不到", "打不开", "看看", "用掉", "占地方", "一会儿", "这台", "机器", "只剩", "去开启"]
-    static let casualEnglish = ["n’t", "n't", "’re ", "’ll ", "it’s", "all good", "a while", "right now", "stuff"]
+    static let casualEnglish = ["n’t", "’re ", "’ll ", "it’s", "that’s", "all good", "a while", "right now", "stuff"]
 
     static func colloquial(zh: String, en: String) -> String? {
-        casualChinese.first { zh.contains($0) } ?? casualEnglish.first { en.lowercased().contains($0) }
+        casualChinese.first { zh.contains($0) } ?? casualEnglish.first { en.lowercased().replacingOccurrences(of: "'", with: "’").contains($0) }
     }
 
     @Test func colloquialWordingIsCaught() {
         #expect(Self.colloquial(zh: " 个位置读不了", en: "ok") != nil)
         #expect(Self.colloquial(zh: "好", en: "3 locations couldn’t be read") != nil)
+        #expect(Self.colloquial(zh: "好", en: "It's valid.") != nil)
+        #expect(Self.colloquial(zh: "好", en: "It’s valid.") != nil)
         #expect(Self.colloquial(zh: " 个位置无法读取", en: " locations could not be read") == nil)
     }
 

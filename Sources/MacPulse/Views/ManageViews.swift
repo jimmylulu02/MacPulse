@@ -232,7 +232,7 @@ struct LaunchItemsView: View {
     private var removeMessage: String {
         guard let item = pendingRemove else { return "" }
         return L("配置文件将移到废纸篓，放回原处并重新登录即可恢复。\n\(item.plistURL.path)",
-                 "The file will move to the Trash. Put it back and log in again to undo.\n\(item.plistURL.path)")
+                 "Its configuration file will move to the Trash.\nPut it back and log in again to undo.\n\(item.plistURL.path)")
     }
 
     private func row(_ item: LaunchItem) -> some View {

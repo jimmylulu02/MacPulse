@@ -3,7 +3,7 @@ import Testing
 @testable import MacPulse
 @testable import PulseCore
 
-// AI 额度页的刷新规则和显示规则。查询全部是假的，不读钥匙串、不运行 agy。
+// AI 额度页的刷新规则和显示规则。查询全部是假的，不运行 agy 和 claude。
 
 private actor FetchLog {
     private var counts: [AIProvider: Int] = [:]
@@ -103,7 +103,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     #expect(model.results[.claude] == nil)
     #expect(model.results[.codex] == .failure(.noData))
 
-    // Claude 还在等（比如钥匙串窗口没点），刷新其他两家
+    // Claude 还在等（比如 claude 还没返回），刷新其他两家
     model.refresh(force: true)
     #expect(model.allLoading)
     #expect(await eventually { model.loading == [.claude] })

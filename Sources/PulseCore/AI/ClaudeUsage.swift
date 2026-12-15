@@ -1,176 +1,127 @@
+import Darwin
 import Foundation
-import Security
 
-/// Claude 订阅额度：用 Claude Code 存在钥匙串里的登录信息，查询 Claude Code 的 /usage 用的那个接口。
-/// 这个接口没有公开文档，格式可能变；变了就报「读取失败」，不会出别的问题。
-/// 登录信息只读、只在这一次请求里用，不保存、不写日志、不刷新（刷新会换掉 Claude Code 自己的登录）。
+/// Claude 订阅额度：运行本机的 Claude Code 命令 `claude -p "/usage"`，读它打印的用量。
+/// 登录信息由 Claude Code 自己读、自己续期，MacPulse 不碰钥匙串：钥匙串按 App 的签名放行，
+/// MacPulse 每次打包签名都会变，自己去读就会一直要密码。
+/// /usage 是 Claude Code 的本地命令，不调用模型，不消耗额度。文字格式可能变，变了就报「无法读取」。
 enum ClaudeUsage {
-    static let keychainService = "Claude Code-credentials"
-    static let endpoint = URL(string: "https://api.anthropic.com/api/oauth/usage")!
+    /// Anthropic 的开发者 ID（Team ID Q6L2SF6YDW）签名的 Claude Code，由 Apple 签发的证书链担保。
+    static let anthropicRequirement =
+        #"anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
 
-    struct Credentials {
-        let accessToken: String
-        let expiresAt: Date?
-        let plan: String?
+    /// 不给它任何工具，不读用户的设置（里面可能有钩子）和 MCP 配置，不保存会话。
+    static let arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
+                            "--tools", "", "--strict-mcp-config", "--setting-sources", ""]
+
+    /// 系统自带的空目录，只读：Claude Code 不会在里面找到项目文件，也不用每次新建目录。
+    static let workingDirectory = "/var/empty"
+
+    /// 只带必要的环境变量：别的变量（例如 ANTHROPIC_API_KEY）会让它改用另一种登录方式。
+    static func environment(home: URL, inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var result = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "dumb",
+                      "DISABLE_AUTOUPDATER": "1"]
+        for key in ["USER", "LOGNAME", "TMPDIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+                    "https_proxy", "http_proxy", "no_proxy"] {
+            result[key] = inherited[key]
+        }
+        return result
     }
 
-    enum CredentialsResult {
-        case found(Credentials)
-        case notFound
-        case denied
-        case unreadable
-    }
-
-    static func fetch(now: Date) async -> Result<AIQuota, AIQuotaError> {
-        // 钥匙串可能弹授权窗口，用户不点就一直等，所以放在独立的线程上，不占用 Swift 并发的线程
-        let credentials = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: readCredentials())
+    static func fetch(home: URL, systemPaths: [String], requirement: String, now: Date) async -> Result<AIQuota, AIQuotaError> {
+        let (check, executable) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: locate(home: home, systemPaths: systemPaths, requirement: requirement))
             }
         }
-        let creds: Credentials
-        switch credentials {
-        case .found(let c): creds = c
+        switch check {
+        case .trusted: break
         case .notFound: return .failure(.notInstalled)
-        case .denied:
-            return .failure(.failed(tr("未获准读取 Claude Code 登录信息", "MacPulse was not allowed to read Claude Code sign-in information")))
-        case .unreadable:
-            return .failure(.failed(tr("无法读取 Claude Code 登录信息", "Could not read Claude Code sign-in information")))
+        case .unsafePermissions:
+            return .failure(.failed(tr("其他用户可能有权修改 claude，因此未运行", "Other users may be able to modify claude, so it was not run")))
+        case .badSignature:
+            return .failure(.failed(tr("claude 的签名与预期不符，因此未运行", "The claude signature is not as expected, so it was not run")))
         }
-        if let expires = creds.expiresAt, expires <= now {
-            return .failure(.failed(expiredMessage))
+        guard let executable else { return .failure(.notInstalled) }
+        let command = SystemCommand(executable: executable, arguments: arguments,
+                                    environment: environment(home: home), directory: workingDirectory)
+        let result = await command.run(timeout: 30, discardStandardError: true, terminateOnCancel: true, killAfterTimeout: true)
+        guard result.succeeded else { return .failure(.failed(unreadableMessage)) }
+        return parse(output: result.output, now: now)
+    }
+
+    /// 找第一个通过检查的 claude。~/.local/bin/claude 是指向某个版本的链接，先解析再检查，运行的就是检查过的那个文件。
+    /// 都没通过时，返回第一个真实存在的那个没通过的原因。
+    static func locate(home: URL, systemPaths: [String], requirement: String) -> (AIQuotaReader.AgyCheck, String?) {
+        var problem = AIQuotaReader.AgyCheck.notFound
+        for candidate in [home.appendingPathComponent(".local/bin/claude").path] + systemPaths {
+            guard let pointer = realpath(candidate, nil) else { continue }
+            let real = String(cString: pointer)
+            free(pointer)
+            let (check, resolved) = AIQuotaReader.checkAgy(at: real, requirement: requirement)
+            if check == .trusted { return (.trusted, resolved) }
+            if problem == .notFound { problem = check }
         }
-        return await query(creds, now: now)
+        return (problem, nil)
     }
 
-    /// 用登录信息查一次额度。configuration 只在测试里换（接上假的网络）。
-    static func query(_ creds: Credentials, now: Date,
-                      configuration: URLSessionConfiguration = makeConfiguration()) async -> Result<AIQuota, AIQuotaError> {
-        if Task.isCancelled { return .failure(.failed(cancelledMessage)) }
-        var request = URLRequest(url: endpoint, timeoutInterval: 15)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("MacPulse", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+    static var unreadableMessage: String { tr("无法读取 Claude 额度", "Could not read Claude usage") }
+    static var signedOutMessage: String {
+        tr("Claude Code 未登录订阅账户", "Claude Code is not signed in to a subscription")
+    }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            if isCancellation(error) { return .failure(.failed(cancelledMessage)) }
-            return .failure(.failed(tr("无法连接 Anthropic，请检查网络连接", "Could not reach Anthropic. Check your network connection.")))
+    /// 输出是一个 JSON，用量文字在 result 里。
+    static func parse(output: String, now: Date) -> Result<AIQuota, AIQuotaError> {
+        guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end,
+              let root = (try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8))) as? [String: Any],
+              root["is_error"] as? Bool != true, let text = root["result"] as? String else {
+            return .failure(.failed(unreadableMessage))
         }
-        if let problem = statusProblem((response as? HTTPURLResponse)?.statusCode ?? 0) {
-            return .failure(.failed(problem))
-        }
-        guard let quota = parse(json: data, now: now, plan: creds.plan) else {
-            return .failure(.failed(tr("返回的额度数据格式异常", "The usage data has an unexpected format")))
-        }
-        return .success(quota)
+        if let quota = parse(text: text, now: now) { return .success(quota) }
+        // 没有登录订阅账户时，/usage 只打印这次会话的费用
+        return .failure(.failed(text.contains("Total duration (API)") ? signedOutMessage : unreadableMessage))
     }
 
-    /// 只读、不缓存、不存 Cookie；单次请求 15 秒、整个查询最多 20 秒。
-    static func makeConfiguration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 20
-        return configuration
-    }
-
-    /// 查询被取消（比如 App 退出）。界面会忽略这种结果，不当成网络问题。
-    static func isCancellation(_ error: Error) -> Bool {
-        error is CancellationError || (error as? URLError)?.code == .cancelled
-    }
-
-    static var cancelledMessage: String {
-        tr("查询已取消", "The check was cancelled")
-    }
-
-    /// HTTP 状态码对应的问题；200 返回 nil。
-    static func statusProblem(_ status: Int) -> String? {
-        switch status {
-        case 200: return nil
-        case 300..<400:
-            return tr("请求被重定向到其他地址，已停止", "The request was redirected to another address and was stopped")
-        case 401, 403: return expiredMessage
-        case 429: return tr("查询过于频繁，请稍后重试", "Too many requests. Try again later.")
-        default: return tr("Anthropic 返回了错误（\(status)）", "Anthropic returned an error (\(status))")
-        }
-    }
-
-    static var expiredMessage: String {
-        tr("登录已过期，请打开 Claude Code 以续期", "Sign-in expired. Open Claude Code to renew it.")
-    }
-
-    /// 解析接口返回：{"five_hour": {"utilization": 23.0, "resets_at": "2026-…"}, "seven_day": {…}, …}
-    /// utilization 是已用百分比（0–100）。
-    static func parse(json: Data, now: Date, plan: String?) -> AIQuota? {
-        guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return nil }
+    /// 解析用量文字：
+    ///   Current session: 31% used · resets Dec 15 at 2:10pm (America/Chicago)
+    ///   Current week (all models): 45% used · resets Dec 17 at 8pm (America/Chicago)
+    /// 只属于某个模型的那几行（Current week (Fable)）不看。
+    static func parse(text: String, now: Date) -> AIQuota? {
         var windows: [QuotaWindow] = []
-        for (key, kind) in [("five_hour", QuotaWindowKind.fiveHour), ("seven_day", .weekly)] {
-            guard let window = root[key] as? [String: Any],
-                  let used = AIQuotaReader.number(window["utilization"]) else { continue }
-            var remaining = min(max(1 - used / 100, 0), 1)
-            var resets = (window["resets_at"] as? String).flatMap(parseDate)
-            if let r = resets, r <= now { remaining = 1; resets = nil }
-            windows.append(QuotaWindow(kind: kind, remainingFraction: remaining, resetsAt: resets))
+        for (labels, kind) in [(["Current session:"], QuotaWindowKind.fiveHour),
+                               (["Current week (all models):", "Current week:"], .weekly)] {
+            guard let line = text.split(whereSeparator: \.isNewline).first(where: { line in labels.contains { line.hasPrefix($0) } }),
+                  let match = line.firstMatch(of: #/(\d+(?:\.\d+)?)% used/#), let used = Double(match.1) else { continue }
+            windows.append(AIQuotaReader.quotaWindow(kind, remaining: 1 - used / 100,
+                                                     reset: resetDate(in: String(line), now: now), now: now))
         }
         guard !windows.isEmpty else { return nil }
-        return AIQuota(provider: .claude, windows: windows, asOf: now, plan: plan)
+        return AIQuota(provider: .claude, windows: windows, asOf: now, plan: nil)
     }
 
-    static func parseDate(_ text: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFraction.date(from: text) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: text)
-    }
+    /// "resets Dec 17 at 8pm (America/Chicago)"。没写年份：取离现在最近的那一年；没写日期：取下一次到这个钟点。
+    static func resetDate(in line: String, now: Date) -> Date? {
+        let pattern = #/resets (?:([A-Za-z]{3})[a-z]* (\d{1,2})(?:, (\d{4}))?(?: at|,) )?(\d{1,2})(?::(\d{2}))? ?([ap])m \(([^)]+)\)/#
+        guard let m = line.firstMatch(of: pattern), let zone = TimeZone(identifier: String(m.7)),
+              let hour12 = Int(m.4), (1...12).contains(hour12),
+              let minute = Int(m.5 ?? "0"), (0..<60).contains(minute) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let hour = hour12 % 12 + (m.6 == "p" ? 12 : 0)
+        let today = calendar.dateComponents([.year, .month, .day], from: now)
 
-    /// 钥匙串里的内容：{"claudeAiOauth": {"accessToken": "…", "expiresAt": 毫秒, "subscriptionType": "max", …}}
-    static func parseCredentials(_ data: Data) -> Credentials? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let oauth = root["claudeAiOauth"] as? [String: Any],
-              let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
-        let expires = AIQuotaReader.number(oauth["expiresAt"]).map { Date(timeIntervalSince1970: $0 / 1000) }
-        return Credentials(accessToken: token, expiresAt: expires, plan: oauth["subscriptionType"] as? String)
-    }
-
-    private static func readCredentials() -> CredentialsResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        switch status {
-        case errSecSuccess:
-            guard let data = item as? Data, let creds = parseCredentials(data) else { return .unreadable }
-            return .found(creds)
-        case errSecItemNotFound:
-            return .notFound
-        case errSecAuthFailed, errSecUserCanceled, errSecInteractionNotAllowed:
-            return .denied
-        default:
-            return .unreadable
+        guard let monthName = m.1, let day = m.2.flatMap({ Int($0) }) else {
+            return calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
+                                     matchingPolicy: .nextTime)
         }
-    }
-}
-
-/// 不跟随重定向：登录信息只发给 api.anthropic.com。遇到重定向就把 3xx 当成最终结果。
-final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        guard let index = months.firstIndex(of: monthName.lowercased()), let thisYear = today.year else { return nil }
+        let years = m.3.flatMap { Int($0) }.map { [$0] } ?? [thisYear - 1, thisYear, thisYear + 1]
+        return years.compactMap { year -> Date? in
+            let wanted = DateComponents(year: year, month: index + 1, day: day, hour: hour, minute: minute)
+            guard let date = calendar.date(from: wanted),
+                  calendar.component(.day, from: date) == day else { return nil }   // 2 月 30 日这类不存在的日期
+            return date
+        }.min { abs($0.timeIntervalSince(now)) < abs($1.timeIntervalSince(now)) }
     }
 }
