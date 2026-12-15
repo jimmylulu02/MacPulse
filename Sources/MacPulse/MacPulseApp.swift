@@ -72,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 最后的保险：退出时再取消一次。取消回调会当场结束 networkQuality 和 agy。
+    /// 最后的保险：退出时再取消一次。取消回调会当场结束 networkQuality、agy 和 claude。
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppModel.shared.speed.cancel()

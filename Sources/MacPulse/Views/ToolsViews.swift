@@ -41,8 +41,8 @@ struct AIQuotaList: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(provider.displayName).font(.headline)
-                if case .success(let q)? = ai.results[provider], let plan = q.plan, !plan.isEmpty {
-                    Text(plan.prefix(1).uppercased() + plan.dropFirst())
+                if case .success(let q)? = ai.results[provider], let plan = ai.planLabel(for: q) {
+                    Text(plan)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(.fill.tertiary, in: Capsule())

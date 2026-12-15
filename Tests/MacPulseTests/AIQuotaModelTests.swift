@@ -203,3 +203,65 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     #expect(Fmt.resetText(now.addingTimeInterval(2 * 3600 + 60), now: now) == L("2 小时 1 分后重置", "Resets in 2 h 1 min"))
     #expect(Fmt.resetText(now.addingTimeInterval(59 * 60), now: now) == L("59 分钟后重置", "Resets in 59 min"))
 }
+
+// MARK: - 套餐
+
+private actor PlanLog {
+    var answers: [String?]
+    var count = 0
+    init(_ answers: [String?]) { self.answers = answers }
+    func next() -> String? { count += 1; return answers.isEmpty ? nil : answers.removeFirst() }
+}
+
+private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
+    AIQuota(provider: provider, windows: [QuotaWindow(kind: .weekly, remainingFraction: 0.5, resetsAt: nil)], asOf: Date(), plan: plan)
+}
+
+@MainActor
+@Test func geminiPlanIsRememberedAndRarelyAskedFor() async throws {
+    let suite = "plan-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let log = PlanLog(["Pro", nil, "Ultra"])
+    func make() -> AIQuotaModel {
+        AIQuotaModel(fetch: { .success(quota($0)) }, fetchGeminiPlan: { await log.next() }, defaults: defaults)
+    }
+    let model = make()
+    model.refreshIfNeeded()
+    await model.waitUntilIdle()
+    #expect(model.planLabel(for: quota(.gemini)) == "Pro")
+    // 只补给 Gemini，别家没有就不显示
+    #expect(model.planLabel(for: quota(.claude)) == nil)
+    #expect(model.planLabel(for: quota(.codex, plan: "plus")) == "Plus")
+
+    // 刚查过：点「刷新」、重开 App 都不再启动 agy
+    model.refresh(force: true)
+    await model.waitUntilIdle()
+    let reopened = make()
+    #expect(reopened.geminiPlan == "Pro")
+    reopened.refreshIfNeeded()
+    await reopened.waitUntilIdle()
+    #expect(await log.count == 1)
+
+    // 一天后再查；这次没查到，保留上次的
+    reopened.refreshGeminiPlanIfNeeded(now: Date().addingTimeInterval(86_500))
+    await reopened.waitUntilIdle()
+    #expect(await log.count == 2)
+    #expect(reopened.geminiPlan == "Pro")
+    reopened.refreshGeminiPlanIfNeeded(now: Date().addingTimeInterval(2 * 86_600))
+    await reopened.waitUntilIdle()
+    #expect(reopened.geminiPlan == "Ultra")
+}
+
+@MainActor
+@Test func geminiPlanIsNotAskedForWhenTheQuotaFailsOrWhileQuitting() async {
+    let log = PlanLog(["Pro"])
+    let failing = AIQuotaModel(fetch: { _ in .failure(.notInstalled) }, fetchGeminiPlan: { await log.next() })
+    failing.refreshIfNeeded()
+    await failing.waitUntilIdle()
+    let quitting = AIQuotaModel(fetch: { .success(quota($0)) }, fetchGeminiPlan: { await log.next() })
+    quitting.cancelAll()
+    quitting.refreshGeminiPlanIfNeeded()
+    await quitting.waitUntilIdle()
+    #expect(await log.count == 0)
+}

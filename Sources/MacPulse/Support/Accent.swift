@@ -83,13 +83,13 @@ enum AccentColor {
         }
     }
 
-    /// 链接文字用的配色：比图形要求高，浅色界面里压暗、深色界面里提亮，黄色和浅灰才读得清。
+    /// 链接文字用的配色：比图形要求高，浅色界面里压暗、深色界面里提亮，对比度达到 4.5:1。
     static func text(_ color: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             var resolved = color
             appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
-            return adjusted(resolved, dark: dark, minimum: 0.2, maximum: 0.22)
+            return adjusted(resolved, dark: dark, minimum: 0.25, maximum: 0.18)
         }
     }
 

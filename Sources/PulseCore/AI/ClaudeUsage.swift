@@ -10,22 +10,18 @@ enum ClaudeUsage {
     static let anthropicRequirement =
         #"anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
 
-    /// 不给它任何工具，不读用户的设置（里面可能有钩子）和 MCP 配置，不保存会话。
+    /// 不给它任何工具，不读用户的设置（里面可能有钩子）、插件和 MCP 配置，不保存会话；万一真的调用了模型，也有花费上限。
     static let arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
-                            "--tools", "", "--strict-mcp-config", "--setting-sources", ""]
+                            "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--safe-mode",
+                            "--max-budget-usd", "0.01"]
 
-    /// 系统自带的空目录，只读：Claude Code 不会在里面找到项目文件，也不用每次新建目录。
-    static let workingDirectory = "/var/empty"
+    /// 更早的版本在 ~/.claude.json 写坏时，会用默认值把它覆盖掉，所以不运行。
+    static let minimumVersion = [2, 1, 318]
 
-    /// 只带必要的环境变量：别的变量（例如 ANTHROPIC_API_KEY）会让它改用另一种登录方式。
     static func environment(home: URL, inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        var result = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "dumb",
-                      "DISABLE_AUTOUPDATER": "1"]
-        for key in ["USER", "LOGNAME", "TMPDIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
-                    "https_proxy", "http_proxy", "no_proxy"] {
-            result[key] = inherited[key]
-        }
-        return result
+        SystemCommand.minimalEnvironment(home: home, adding: [
+            "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+        ], inherited: inherited)
     }
 
     static func fetch(home: URL, systemPaths: [String], requirement: String, now: Date) async -> Result<AIQuota, AIQuotaError> {
@@ -38,16 +34,50 @@ enum ClaudeUsage {
         case .trusted: break
         case .notFound: return .failure(.notInstalled)
         case .unsafePermissions:
-            return .failure(.failed(tr("其他用户可能有权修改 claude，因此未运行", "Other users may be able to modify claude, so it was not run")))
+            return .failure(.failed(tr("claude 的文件权限不符合要求，因此未运行", "The file permissions of claude are not as expected, so it was not run")))
         case .badSignature:
             return .failure(.failed(tr("claude 的签名与预期不符，因此未运行", "The claude signature is not as expected, so it was not run")))
         }
         guard let executable else { return .failure(.notInstalled) }
-        let command = SystemCommand(executable: executable, arguments: arguments,
-                                    environment: environment(home: home), directory: workingDirectory)
-        let result = await command.run(timeout: 30, discardStandardError: true, terminateOnCancel: true, killAfterTimeout: true)
+        func run(_ arguments: [String], timeout: TimeInterval) async -> SystemCommand.Result {
+            await SystemCommand(executable: executable, arguments: arguments,
+                                environment: environment(home: home), directory: SystemCommand.emptyDirectory)
+                .run(timeout: timeout, discardStandardError: true, terminateOnCancel: true, killAfterTimeout: true)
+        }
+        guard let version = version(in: await run(["--version"], timeout: 10).output) else {
+            return .failure(.failed(unreadableMessage))
+        }
+        guard !version.lexicographicallyPrecedes(minimumVersion) else {
+            return .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it.")))
+        }
+        // 没登录时它的退出码不是 0，内容照样有，所以不看退出码；读不出来就只是不显示套餐
+        let account = account(in: await run(["auth", "status", "--json"], timeout: 10).output)
+        if account?.signedIn == false {
+            return .failure(.failed(tr("Claude Code 未登录", "Claude Code is not signed in")))
+        }
+        let result = await run(arguments, timeout: 30)
         guard result.succeeded else { return .failure(.failed(unreadableMessage)) }
-        return parse(output: result.output, now: now)
+        return parse(output: result.output, now: now, plan: account?.plan)
+    }
+
+    /// "2.1.333 (Claude Code)" → [2, 1, 333]
+    static func version(in output: String) -> [Int]? {
+        guard let match = output.prefixMatch(of: #/(\d{1,6})\.(\d{1,6})\.(\d{1,6})\b/#),
+              let major = Int(match.1), let minor = Int(match.2), let patch = Int(match.3) else { return nil }
+        return [major, minor, patch]
+    }
+
+    /// 只取是否登录和套餐两项，邮箱、组织等其他内容不保存。
+    static func account(in output: String) -> (signedIn: Bool, plan: String?)? {
+        guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end,
+              let root = (try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8))) as? [String: Any],
+              let signedIn = root["loggedIn"] as? Bool else { return nil }
+        let plan: String? = switch root["planTier"] as? String {
+        case "max_5x": "Max 5x"
+        case "max_20x": "Max 20x"
+        default: root["subscriptionType"] as? String   // pro、max、team、enterprise
+        }
+        return (signedIn, plan)
     }
 
     /// 找第一个通过检查的 claude。~/.local/bin/claude 是指向某个版本的链接，先解析再检查，运行的就是检查过的那个文件。
@@ -66,37 +96,40 @@ enum ClaudeUsage {
     }
 
     static var unreadableMessage: String { tr("无法读取 Claude 额度", "Could not read Claude usage") }
-    static var signedOutMessage: String {
-        tr("Claude Code 未登录订阅账户", "Claude Code is not signed in to a subscription")
+    static var noSubscriptionMessage: String {
+        tr("Claude Code 未返回订阅额度", "Claude Code returned no subscription usage")
     }
 
     /// 输出是一个 JSON，用量文字在 result 里。
-    static func parse(output: String, now: Date) -> Result<AIQuota, AIQuotaError> {
+    static func parse(output: String, now: Date, plan: String? = nil) -> Result<AIQuota, AIQuotaError> {
         guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end,
               let root = (try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8))) as? [String: Any],
               root["is_error"] as? Bool != true, let text = root["result"] as? String else {
             return .failure(.failed(unreadableMessage))
         }
-        if let quota = parse(text: text, now: now) { return .success(quota) }
-        // 没有登录订阅账户时，/usage 只打印这次会话的费用
-        return .failure(.failed(text.contains("Total duration (API)") ? signedOutMessage : unreadableMessage))
+        if let quota = parse(text: text, now: now, plan: plan) { return .success(quota) }
+        // 不是订阅账户（例如按量计费）时，/usage 只打印这次会话的费用
+        return .failure(.failed(text.contains("Total duration (API)") ? noSubscriptionMessage : unreadableMessage))
     }
 
     /// 解析用量文字：
     ///   Current session: 31% used · resets Dec 15 at 2:10pm (America/Chicago)
     ///   Current week (all models): 45% used · resets Dec 17 at 8pm (America/Chicago)
     /// 只属于某个模型的那几行（Current week (Fable)）不看。
-    static func parse(text: String, now: Date) -> AIQuota? {
+    static func parse(text: String, now: Date, plan: String? = nil) -> AIQuota? {
         var windows: [QuotaWindow] = []
         for (labels, kind) in [(["Current session:"], QuotaWindowKind.fiveHour),
                                (["Current week (all models):", "Current week:"], .weekly)] {
-            guard let line = text.split(whereSeparator: \.isNewline).first(where: { line in labels.contains { line.hasPrefix($0) } }),
-                  let match = line.firstMatch(of: #/(\d+(?:\.\d+)?)% used/#), let used = Double(match.1) else { continue }
+            // 百分比必须紧跟在标签后面，写法不认识就不显示，免得把 12,5% 读成 5%
+            guard let (line, label) = text.split(whereSeparator: \.isNewline).lazy
+                .compactMap({ line in labels.first(where: line.hasPrefix).map { (line, $0) } }).first,
+                  let match = line.dropFirst(label.count).prefixMatch(of: #/ *(\d+(?:\.\d+)?)% used/#),
+                  let used = Double(match.1) else { continue }
             windows.append(AIQuotaReader.quotaWindow(kind, remaining: 1 - used / 100,
                                                      reset: resetDate(in: String(line), now: now), now: now))
         }
         guard !windows.isEmpty else { return nil }
-        return AIQuota(provider: .claude, windows: windows, asOf: now, plan: nil)
+        return AIQuota(provider: .claude, windows: windows, asOf: now, plan: plan)
     }
 
     /// "resets Dec 17 at 8pm (America/Chicago)"。没写年份：取离现在最近的那一年；没写日期：取下一次到这个钟点。
@@ -108,20 +141,20 @@ enum ClaudeUsage {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let hour = hour12 % 12 + (m.6 == "p" ? 12 : 0)
-        let today = calendar.dateComponents([.year, .month, .day], from: now)
-
-        guard let monthName = m.1, let day = m.2.flatMap({ Int($0) }) else {
-            return calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
-                                     matchingPolicy: .nextTime)
+        // 夏令时结束那天，同一个钟点会出现两次：取后一次，宁可晚一点才当成已重置
+        func clock(after date: Date) -> Date? {
+            calendar.nextDate(after: date, matching: DateComponents(hour: hour, minute: minute, second: 0),
+                              matchingPolicy: .nextTime, repeatedTimePolicy: .last)
         }
+        guard let monthName = m.1, let day = m.2.flatMap({ Int($0) }) else { return clock(after: now) }
         let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-        guard let index = months.firstIndex(of: monthName.lowercased()), let thisYear = today.year else { return nil }
+        guard let index = months.firstIndex(of: monthName.lowercased()),
+              let thisYear = calendar.dateComponents([.year], from: now).year else { return nil }
         let years = m.3.flatMap { Int($0) }.map { [$0] } ?? [thisYear - 1, thisYear, thisYear + 1]
         return years.compactMap { year -> Date? in
-            let wanted = DateComponents(year: year, month: index + 1, day: day, hour: hour, minute: minute)
-            guard let date = calendar.date(from: wanted),
-                  calendar.component(.day, from: date) == day else { return nil }   // 2 月 30 日这类不存在的日期
-            return date
+            guard let start = calendar.date(from: DateComponents(year: year, month: index + 1, day: day)),
+                  calendar.component(.day, from: start) == day else { return nil }   // 2 月 30 日这类不存在的日期
+            return clock(after: start.addingTimeInterval(-1))
         }.min { abs($0.timeIntervalSince(now)) < abs($1.timeIntervalSince(now)) }
     }
 }

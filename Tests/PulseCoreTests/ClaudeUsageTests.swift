@@ -46,6 +46,12 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     for bad in ["resets Feb 30 at 1pm (UTC)", "resets Dec 31 at 13pm (UTC)", "resets Dec 31 at 1pm (Nowhere/City)", "resets soon"] {
         #expect(ClaudeUsage.resetDate(in: bad, now: newYear) == nil, "\(bad)")
     }
+    // 夏令时结束那天 1:30 出现两次：取后一次（美东标准时间）
+    let fall = try utc("2027-11-07T04:00:00Z")
+    #expect(ClaudeUsage.resetDate(in: "resets Nov 7 at 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:00Z")))
+    #expect(ClaudeUsage.resetDate(in: "resets 1:30am (America/New_York)", now: fall) == (try utc("2027-11-07T06:30:00Z")))
+    // 百分比的写法不认识就不显示，不能把 12,5% 读成 5%
+    #expect(ClaudeUsage.parse(text: "Current session: 12,5% used · resets soon", now: newYear) == nil)
     // 重置时间认不出来，剩余比例照样显示
     let q = try #require(ClaudeUsage.parse(text: "Current session: 12.5% used · resets soon", now: newYear))
     #expect(q.windows == [QuotaWindow(kind: .fiveHour, remainingFraction: 0.875, resetsAt: nil)])
@@ -53,9 +59,9 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
 
 @Test func claudeProblemsAreExplained() throws {
     let now = Date()
-    // 没登录时 claude 真实打印的内容
-    let signedOut = "Estimated cost:        $0.0000\nTotal duration (API):  0s\nUsage:                 0 input, 0 output"
-    #expect(ClaudeUsage.parse(output: try wrapped(signedOut), now: now) == .failure(.failed(ClaudeUsage.signedOutMessage)))
+    // 不是订阅账户时 claude 真实打印的内容
+    let noSubscription = "Estimated cost:        $0.0000\nTotal duration (API):  0s\nUsage:                 0 input, 0 output"
+    #expect(ClaudeUsage.parse(output: try wrapped(noSubscription), now: now) == .failure(.failed(ClaudeUsage.noSubscriptionMessage)))
     let unreadable = Result<AIQuota, AIQuotaError>.failure(.failed(ClaudeUsage.unreadableMessage))
     #expect(ClaudeUsage.parse(output: try wrapped(usageText, isError: true), now: now) == unreadable)
     #expect(ClaudeUsage.parse(output: try wrapped("something new"), now: now) == unreadable)
@@ -87,18 +93,108 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     let versions = home.appendingPathComponent("versions"), bin = home.appendingPathComponent(".local/bin")
     for directory in [versions, bin] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
     let tool = versions.appendingPathComponent("1.0")
-    let answer = home.appendingPathComponent("answer.json")
-    try Data(wrapped(usageText).utf8).write(to: answer)
-    // 当前目录不对、或者参数不对就不回答
-    try Data("#!/bin/sh\n[ \"$(pwd -P)\" = \"$(cd /var/empty && pwd -P)\" ] && [ \"$1 $2\" = \"-p /usage\" ] && cat \"$HOME/answer.json\"\n".utf8).write(to: tool)
+    func put(_ text: String, _ name: String) throws { try Data(text.utf8).write(to: home.appendingPathComponent(name)) }
+    func text(_ name: String) throws -> String { try String(contentsOf: home.appendingPathComponent(name), encoding: .utf8) }
+    try put("2.1.318 (Claude Code)\n", "version")
+    try put(#"{"loggedIn": true, "email": "someone@example.com", "subscriptionType": "max", "planTier": "max_20x"}"#, "auth")
+    try put(wrapped(usageText), "answer")
+    let script = """
+    #!/bin/sh
+    case "$1" in
+    --version) cat "$HOME/version" ;;
+    auth) echo "$*" > "$HOME/auth-args"; cat "$HOME/auth"; exit 1 ;;
+    -p) for a in "$@"; do echo "$a"; done > "$HOME/args"; env > "$HOME/env"; pwd -P > "$HOME/cwd"; cat "$HOME/answer" ;;
+    esac
+    """
+    try Data(script.utf8).write(to: tool)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
     try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("claude"), withDestinationURL: tool)
 
     // 没有签名：不运行
     guard case .failure(.failed(let reason)) = await reader.claude() else { Issue.record("ran an unsigned file"); return }
-    #expect(reason != ClaudeUsage.unreadableMessage)
+    #expect(reason.contains("claude"))
+    #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("args").path))
+
     try adHocSignForTesting(tool, identifier: "claude-stand-in")
-    #expect(try await reader.claude(now: utc("2026-12-15T16:00:00Z")).get().windows.count == 2)
+    let quota = try await reader.claude(now: utc("2026-12-15T16:00:00Z")).get()
+    #expect(quota.windows.count == 2 && quota.plan == "Max 20x")
+    // 参数、环境变量、当前目录都真的传到了
+    #expect(try text("args") == ClaudeUsage.arguments.joined(separator: "\n") + "\n")
+    #expect(try text("auth-args") == "auth status --json\n")
+    let env = try text("env")
+    #expect(env.contains("DISABLE_TELEMETRY=1\n") && env.contains("HOME=\(home.path)\n"))
+    #expect(try text("cwd").hasSuffix("/var/empty\n"))
+
+    // 旧版、没登录：不去查用量
+    try FileManager.default.removeItem(at: home.appendingPathComponent("args"))
+    try put("2.1.317 (Claude Code)\n", "version")
+    #expect(await reader.claude() == .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it."))))
+    try put("2.2.0 (Claude Code)\n", "version")
+    try put(#"{"loggedIn": false}"#, "auth")
+    #expect(await reader.claude() == .failure(.failed(tr("Claude Code 未登录", "Claude Code is not signed in"))))
+    #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("args").path))
+}
+
+@Test func claudeAccountAndVersionAreParsed() {
+    func plan(_ json: String) -> String? { ClaudeUsage.account(in: json)?.plan }
+    #expect(plan(#"{"loggedIn":true,"subscriptionType":"pro","planTier":"pro"}"#) == "pro")
+    #expect(plan(#"{"loggedIn":true,"subscriptionType":"max","planTier":"max_5x"}"#) == "Max 5x")
+    #expect(plan(#"{"loggedIn":true,"subscriptionType":"max","planTier":"max_other"}"#) == "max")
+    #expect(plan(#"{"loggedIn":true,"subscriptionType":"team","planTier":"other"}"#) == "team")
+    #expect(plan(#"{"loggedIn":true}"#) == nil)
+    #expect(ClaudeUsage.account(in: "oops") == nil)
+    #expect(ClaudeUsage.version(in: "2.1.333 (Claude Code)\n") == [2, 1, 333])
+    #expect(ClaudeUsage.version(in: "claude 2.1.333") == nil)
+    #expect([2, 1, 99].lexicographicallyPrecedes(ClaudeUsage.minimumVersion) && ![2, 2, 0].lexicographicallyPrecedes(ClaudeUsage.minimumVersion))
+    #expect(AIQuota.planLabel("plus") == "Plus" && AIQuota.planLabel("Max 20x") == "Max 20x")
+    #expect(AIQuota.planLabel("self_serve_business") == "Self serve business")
+    #expect(AIQuota.planLabel("") == nil && AIQuota.planLabel(nil) == nil)
+}
+
+/// 用签了名的替身走一遍：agy 要接在终端上，状态栏命令只留下套餐名，拿到后就结束它。
+@Test func geminiPlanComesFromTheStatusLine() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("plan-" + UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let tool = home.appendingPathComponent(".gemini/bin/agy")
+    try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let script = """
+    #!/bin/sh
+    echo $$ > "$HOME/pid"
+    [ -t 0 ] && [ -t 1 ] && [ "$1" = "--settings" ] || exit 1
+    command=$(printf %s "$2" | /usr/bin/plutil -extract statusLine.command raw -o - -)
+    echo '{"email":"someone@example.com"}' | /bin/sh -c "$command"
+    echo '{"email":"someone@example.com","plan_tier":"Google AI Ultra"}' | /bin/sh -c "$command"
+    exec /bin/sleep 60
+    """
+    try Data(script.utf8).write(to: tool)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    var reader = AIQuotaReader(home: home)
+    #expect(await reader.geminiPlan() == nil)     // 签名不对：不运行
+    #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("pid").path))
+
+    try adHocSignForTesting(tool, identifier: "agy-stand-in")
+    reader.agyRequirement = #"identifier "agy-stand-in""#
+    let started = Date()
+    #expect(await reader.geminiPlan() == "Ultra")
+    #expect(Date().timeIntervalSince(started) < 11)
+    let pid = try #require(pid_t(String(contentsOf: home.appendingPathComponent("pid"), encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines)))
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(kill(pid, 0) == -1)
+
+    // 取消后马上结束，不等到超时
+    let task = Task { [reader] in await reader.geminiPlan() }
+    task.cancel()
+    let cancelledAt = Date()
+    _ = await task.value
+    #expect(Date().timeIntervalSince(cancelledAt) < 6)
+}
+
+@Test func geminiPlanNamesAreCleaned() {
+    #expect(GeminiPlan.clean("Google AI Pro\n") == "Pro")
+    #expect(GeminiPlan.clean("Free") == "Free")
+    #expect(GeminiPlan.clean("  \n") == nil && GeminiPlan.clean("a\nb") == nil)
+    #expect(GeminiPlan.clean(String(repeating: "x", count: 31)) == nil)
 }
 
 /// MacPulse 自己不读钥匙串：每次打包签名都变，读别的 App 的项目会一直要密码。

@@ -741,6 +741,13 @@ public struct AIQuota: Sendable, Equatable {
     /// 套餐名，例如 "plus"；拿不到为 nil。
     public var plan: String?
 
+    /// 给人看的套餐名："plus" → "Plus"。
+    public static func planLabel(_ plan: String?) -> String? {
+        guard let name = plan?.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces),
+              !name.isEmpty else { return nil }
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
+
     public init(provider: AIProvider, windows: [QuotaWindow], asOf: Date, plan: String?) {
         self.provider = provider; self.windows = windows; self.asOf = asOf; self.plan = plan
     }

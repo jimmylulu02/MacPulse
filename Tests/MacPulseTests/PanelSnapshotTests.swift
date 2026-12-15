@@ -5,7 +5,7 @@ import Testing
 @testable import PulseCore
 
 /// 手动检查：MP_SNAPSHOT=<输出目录> swift test --filter panelSnapshots
-/// 用这台 Mac 上真实的 Codex、Gemini 额度把菜单栏面板的「AI 额度」页画成图片（Claude 用示例数据，避免弹钥匙串）。
+/// 用这台 Mac 上真实的 Codex、Gemini 额度把菜单栏面板的「AI 额度」页画成图片（Claude 用示例数据）。
 @MainActor
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MP_SNAPSHOT"] != nil))
 func panelSnapshots() async throws {

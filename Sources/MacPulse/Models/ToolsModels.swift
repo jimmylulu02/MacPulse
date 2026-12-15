@@ -26,10 +26,56 @@ final class AIQuotaModel {
     /// 已经因为「重置时间到了」补查过的那个重置时间，同一个时间只补查一次。
     @ObservationIgnored private var refreshedForReset: [AIProvider: Date] = [:]
 
+    /// Gemini 的套餐名要单独查，而且较慢，所以记下来：平时一天查一次；还没查到，或者点了「刷新」，一小时一次。
+    private(set) var geminiPlan: String?
+    @ObservationIgnored private var geminiPlanCheckedAt: Date?
+    @ObservationIgnored private var planRequested = false
+    @ObservationIgnored private var planTask: Task<Void, Never>?
+    private let fetchGeminiPlan: @Sendable () async -> String?
+    private let defaults: UserDefaults?
+
+    /// 不传 fetchGeminiPlan 就不查套餐名，测试里不会运行真的 agy。
     init(fetch: @escaping Fetch = { await AIQuotaModel.read($0) },
+         fetchGeminiPlan: @escaping @Sendable () async -> String? = { nil },
+         defaults: UserDefaults? = nil,
          clock: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.fetch = fetch
+        self.fetchGeminiPlan = fetchGeminiPlan
+        self.defaults = defaults
         self.clock = clock
+        geminiPlan = defaults?.string(forKey: "geminiPlan")
+        geminiPlanCheckedAt = defaults?.object(forKey: "geminiPlanCheckedAt") as? Date
+    }
+
+    /// 名字旁边显示的套餐；拿不到为 nil。
+    func planLabel(for quota: AIQuota) -> String? {
+        AIQuota.planLabel(quota.plan ?? (quota.provider == .gemini ? geminiPlan : nil))
+    }
+
+    /// 查到 Gemini 额度之后调用：额度先显示，套餐名随后补上。
+    func refreshGeminiPlanIfNeeded(now: Date = Date()) {
+        let requested = planRequested
+        planRequested = false
+        guard !shuttingDown, planTask == nil else { return }
+        let interval: TimeInterval = requested || geminiPlan == nil ? 3600 : 86400
+        // 记录的时间在将来（改过系统时间）也重新查
+        if let last = geminiPlanCheckedAt, last <= now, now.timeIntervalSince(last) < interval { return }
+        let fetchGeminiPlan = self.fetchGeminiPlan
+        planTask = Task { [weak self] in
+            let plan = await fetchGeminiPlan()
+            self?.finishGeminiPlan(plan, at: now, cancelled: Task.isCancelled)
+        }
+    }
+
+    private func finishGeminiPlan(_ plan: String?, at date: Date, cancelled: Bool) {
+        planTask = nil
+        guard !cancelled else { return }
+        geminiPlanCheckedAt = date
+        defaults?.set(date, forKey: "geminiPlanCheckedAt")
+        // 这次没查到就保留上次的
+        guard let plan else { return }
+        geminiPlan = plan
+        defaults?.set(plan, forKey: "geminiPlan")
     }
 
     nonisolated static func read(_ provider: AIProvider) async -> Result<AIQuota, AIQuotaError> {
@@ -64,6 +110,7 @@ final class AIQuotaModel {
     /// 点「刷新」：不管一分钟的限制，但正在查的来源不重复查。
     func refresh(force: Bool = false) {
         guard force else { return refreshIfNeeded() }
+        planRequested = true
         for provider in AIProvider.allCases where !loading.contains(provider) {
             start(provider)
         }
@@ -71,7 +118,7 @@ final class AIQuotaModel {
 
     /// 测试用：等当前所有查询结束。
     func waitUntilIdle() async {
-        while let task = tasks.values.first {
+        while let task = tasks.values.first ?? planTask {
             await task.value
         }
     }
@@ -80,6 +127,7 @@ final class AIQuotaModel {
     func cancelAll() {
         shuttingDown = true
         for task in tasks.values { task.cancel() }
+        planTask?.cancel()
     }
 
     /// 开始退出后不再发起新的查询（例如页面上的定时补查）。
@@ -88,7 +136,7 @@ final class AIQuotaModel {
     /// 等所有查询结束，但最多等 timeout。返回 true 表示都结束了。
     @discardableResult
     func waitUntilIdle(timeout: Duration) async -> Bool {
-        guard !tasks.isEmpty else { return true }
+        guard !tasks.isEmpty || planTask != nil else { return true }
         // 两个任务赛跑：先到的那个决定结果，另一个的结果被忽略
         let (stream, done) = AsyncStream<Bool>.makeStream()
         Task { await self.waitUntilIdle(); done.yield(true) }
@@ -133,6 +181,7 @@ final class AIQuotaModel {
         results[provider] = result
         answeredAt[provider] = clock()
         lastRefresh = Date()
+        if provider == .gemini, case .success = result { refreshGeminiPlanIfNeeded() }
     }
 
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {

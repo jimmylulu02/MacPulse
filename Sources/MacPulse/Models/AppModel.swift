@@ -128,7 +128,7 @@ final class AppModel {
     let apps = UninstallerModel()
     let launch = LaunchItemsModel()
     let maintenance = MaintenanceModel()
-    let ai = AIQuotaModel()
+    let ai = AIQuotaModel(fetchGeminiPlan: { await AIQuotaReader().geminiPlan() }, defaults: .standard)
     let speed = QuitDrill.makeSpeedModel()
     let ui = UIState()
 

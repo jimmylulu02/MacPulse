@@ -13,6 +13,20 @@ struct SystemCommand: Equatable, Sendable {
     var environment: [String: String]? = nil
     var directory: String? = nil
 
+    /// 系统自带的空目录，只读：命令不会在里面找到项目文件，也不用每次新建目录。
+    static let emptyDirectory = "/var/empty"
+
+    /// 只带必要的环境变量：别的变量（例如 ANTHROPIC_API_KEY）会让命令改用另一种登录方式。
+    static func minimalEnvironment(home: URL, adding extra: [String: String] = [:],
+                                   inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var result = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "dumb"]
+        for key in ["USER", "LOGNAME", "TMPDIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+                    "https_proxy", "http_proxy", "no_proxy"] {
+            result[key] = inherited[key]
+        }
+        return result.merging(extra) { $1 }
+    }
+
     /// 新加的三个选项默认都关着，关着时和原来的行为完全一样：
     /// - discardStandardError：错误输出直接丢掉，不混进 output（例如要解析 JSON 时）。
     /// - terminateOnCancel：调用方的任务被取消时结束这个命令。

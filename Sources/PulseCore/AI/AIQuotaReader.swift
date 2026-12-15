@@ -44,25 +44,10 @@ public struct AIQuotaReader: Sendable {
     /// Gemini：运行 ~/.gemini/bin/agy usage --json。运行前先确认它是 Google 签名、只有自己能改的普通文件，
     /// 而且它所在的各层目录别人都没法换掉它。
     public func gemini(now: Date = Date()) async -> Result<AIQuota, AIQuotaError> {
-        let path = home.appendingPathComponent(".gemini/bin/agy").path
-        let requirement = agyRequirement
-        let (check, resolved) = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Self.checkAgy(at: path, requirement: requirement))
-            }
-        }
-        // 运行检查过的那个路径（目录里的符号链接都已解析），不再经过可能被换掉的链接
         let executable: String
-        switch check {
-        case .trusted:
-            guard let resolved else { return .failure(.notInstalled) }
-            executable = resolved
-        case .notFound:
-            return .failure(.notInstalled)
-        case .unsafePermissions:
-            return .failure(.failed(tr("其他用户可能有权修改 agy，因此未运行", "Other users may be able to modify agy, so it was not run")))
-        case .badSignature:
-            return .failure(.failed(tr("agy 的签名与预期不符，因此未运行", "The agy signature is not as expected, so it was not run")))
+        switch await trustedAgy() {
+        case .success(let path): executable = path
+        case .failure(let error): return .failure(error)
         }
 
         let result = await SystemCommand(executable: executable, arguments: ["usage", "--json"])
@@ -73,6 +58,31 @@ public struct AIQuotaReader: Sendable {
             return .failure(.failed(tr("无法读取 Gemini 额度", "Could not read Gemini usage")))
         }
         return .success(quota)
+    }
+
+    /// Gemini 的套餐名（见 GeminiPlan）。要启动一次 agy 的交互界面，比查额度重，不要每次刷新都调用。
+    public func geminiPlan() async -> String? {
+        guard case .success(let executable) = await trustedAgy() else { return nil }
+        return await GeminiPlan.read(executable: executable, home: home)
+    }
+
+    /// 检查 agy，通过了就返回检查过的那个路径（目录里的符号链接都已解析），不再经过可能被换掉的链接。
+    private func trustedAgy() async -> Result<String, AIQuotaError> {
+        let path = home.appendingPathComponent(".gemini/bin/agy").path
+        let requirement = agyRequirement
+        let (check, resolved) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Self.checkAgy(at: path, requirement: requirement))
+            }
+        }
+        switch check {
+        case .trusted: return resolved.map { .success($0) } ?? .failure(.notInstalled)
+        case .notFound: return .failure(.notInstalled)
+        case .unsafePermissions:
+            return .failure(.failed(tr("agy 的文件权限不符合要求，因此未运行", "The file permissions of agy are not as expected, so it was not run")))
+        case .badSignature:
+            return .failure(.failed(tr("agy 的签名与预期不符，因此未运行", "The agy signature is not as expected, so it was not run")))
+        }
     }
 
     /// 检查 agy：必须是普通文件（不是符号链接、目录）且可执行，归当前用户所有、组和其他人不能写，
