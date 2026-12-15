@@ -29,6 +29,9 @@ import Testing
             if let why = Self.problem(zh: c.zh, en: en) {
                 Issue.record("\(c.file):\(c.line) \(why)：\(c.zh) / \(en)")
             }
+            if let word = Self.colloquial(zh: c.zh, en: en) {
+                Issue.record("\(c.file):\(c.line) 太口语化（\(word)）：\(c.zh) / \(en)")
+            }
         }
     }
 
@@ -52,6 +55,20 @@ import Testing
         #expect(found.map(\.zh) == ["共 ", "外面", "里", "", "一半", "拼"])
         #expect(found.map(\.en) == [" total", "out", "in", nil, nil, nil])
         #expect(found.map(\.line) == [1, 3, 3, 4, 4, 4])
+    }
+
+    /// 界面用系统那样的正式说法：「无法读取」，不写「读不了」；英文不用缩写。
+    static let casualChinese = ["不了", "没能", "没删", "不上", "不懂", "不到", "打不开", "看看", "用掉", "占地方", "一会儿", "这台", "机器", "只剩", "去开启"]
+    static let casualEnglish = ["n’t", "n't", "’re ", "’ll ", "it’s", "all good", "a while", "right now", "stuff"]
+
+    static func colloquial(zh: String, en: String) -> String? {
+        casualChinese.first { zh.contains($0) } ?? casualEnglish.first { en.lowercased().contains($0) }
+    }
+
+    @Test func colloquialWordingIsCaught() {
+        #expect(Self.colloquial(zh: " 个位置读不了", en: "ok") != nil)
+        #expect(Self.colloquial(zh: "好", en: "3 locations couldn’t be read") != nil)
+        #expect(Self.colloquial(zh: " 个位置无法读取", en: " locations could not be read") == nil)
     }
 
     /// 太长或者不止一句时说明原因；合格返回 nil。

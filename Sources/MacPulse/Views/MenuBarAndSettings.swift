@@ -212,7 +212,7 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.info?.modelName ?? "Mac").font(.headline)
                 let n = model.attentionCount
-                Label(n == 0 ? L("一切正常", "All good") : L("\(n) 项需要注意", "\(n) need attention"),
+                Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "\(n) need attention"),
                       systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
                     .font(.callout)
