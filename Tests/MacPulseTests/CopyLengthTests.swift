@@ -7,7 +7,8 @@ import Testing
     static let maxChinese = 28
     static let maxEnglish = 70
 
-    struct Copy { let file: String; let line: Int; let zh: String; let en: String }
+    /// en 为 nil：这一处的写法扫描器认不出来（多行字符串、#"…"# 等），不能当没看见。
+    struct Copy { let file: String; let line: Int; let zh: String; let en: String? }
 
     @Test func everyLineOfInterfaceTextIsShort() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -21,8 +22,12 @@ import Testing
         // 扫描本身坏掉（一条都没认出来）不能算通过
         #expect(all.count > 400, "只认出 \(all.count) 条文字")
         for c in all {
-            if let why = Self.problem(zh: c.zh, en: c.en) {
-                Issue.record("\(c.file):\(c.line) \(why)：\(c.zh) / \(c.en)")
+            guard let en = c.en else {
+                Issue.record("\(c.file):\(c.line) 请写成 L(\"中文\", \"English\") 这种形式，否则查不了长度")
+                continue
+            }
+            if let why = Self.problem(zh: c.zh, en: en) {
+                Issue.record("\(c.file):\(c.line) \(why)：\(c.zh) / \(en)")
             }
         }
     }
@@ -33,25 +38,33 @@ import Testing
         // 字数不多，但已经是两句话
         #expect(Self.problem(zh: "加密整个磁盘。别人读不到。", en: "Short") != nil)
         #expect(Self.problem(zh: "短", en: String(repeating: "word ", count: 20)) != nil)
+        // 换行后面接着写长段也算
+        #expect(Self.problem(zh: "短\\n" + String(repeating: "长", count: 40), en: "Short") != nil)
+        #expect(Self.problem(zh: "短", en: "One thing. Another thing. A third thing.") != nil)
         // 插进去的数值不算字数，多行写法、嵌套的 L(…) 也都要认得
         let code = #"""
         Text(L("共 \(Fmt.bytes(items.reduce(0) { $0 + $1.size }))",
                "\(Fmt.bytes(total)) total"))
         Text(L("外\(x.map { L("里", "in") } ?? "")面", "out"))
+        Text(L(#"原样"#, #"raw"#)); Text(tr("一半", other)); func L(_ zh: String) {}; L(zh, en)
         """#
         let found = Self.copies(in: code, file: "x")
-        #expect(found.map(\.zh) == ["共 ", "外面", "里"])
-        #expect(found.map(\.en) == [" total", "out", "in"])
-        #expect(found.map(\.line) == [1, 3, 3])
+        #expect(found.map(\.zh) == ["共 ", "外面", "里", "", "一半"])
+        #expect(found.map(\.en) == [" total", "out", "in", nil, nil])
+        #expect(found.map(\.line) == [1, 3, 3, 4, 4])
     }
 
     /// 太长或者不止一句时说明原因；合格返回 nil。
     static func problem(zh: String, en: String) -> String? {
-        // 换行后面是文件路径一类的内容，只看第一行
-        let zhLine = zh.components(separatedBy: "\\n")[0], enLine = en.components(separatedBy: "\\n")[0]
-        if zhLine.count > maxChinese { return "中文 \(zhLine.count) 字，最多 \(maxChinese)" }
-        if enLine.count > maxEnglish { return "英文 \(enLine.count) 个字符，最多 \(maxEnglish)" }
-        if zhLine.dropLast().contains(where: { "。；".contains($0) }) { return "中文不止一句" }
+        for line in zh.components(separatedBy: "\\n") {
+            if line.count > maxChinese { return "中文 \(line.count) 字，最多 \(maxChinese)" }
+            if line.dropLast().contains(where: { "。；".contains($0) }) { return "中文不止一句" }
+        }
+        for line in en.components(separatedBy: "\\n") {
+            if line.count > maxEnglish { return "英文 \(line.count) 个字符，最多 \(maxEnglish)" }
+            // 出错提示可以是「出了什么事。怎么办。」两句，再多就是解释了
+            if line.components(separatedBy: ". ").count > 2 { return "英文超过两句" }
+        }
         return nil
     }
 
@@ -62,23 +75,30 @@ import Testing
         var i = 0
         while i < s.count {
             if s[i].isNewline { line += 1 }
-            if let start = callStart(s, i), let zh = literal(s, start) {
-                var j = zh.end
+            if let start = callStart(s, i) {
+                let zh = plainLiteral(s, start)
+                var j = zh?.end ?? start
                 while j < s.count, s[j].isWhitespace || s[j] == "," { j += 1 }
-                if let en = literal(s, j) { out.append(Copy(file: file, line: line, zh: zh.text, en: en.text)) }
+                let en = zh == nil ? nil : plainLiteral(s, j)
+                out.append(Copy(file: file, line: line, zh: zh?.text ?? "", en: en?.text))
             }
             i += 1
         }
         return out
     }
 
-    /// i 处是 L( 或 tr( 的调用时，返回第一个引号的位置。
+    /// i 处是 L( 或 tr( 的调用、第一个参数是字符串时，返回它开始的位置（传变量的不算，例如函数声明）。
     private static func callStart(_ s: [Character], _ i: Int) -> Int? {
         if i > 0, s[i - 1].isLetter || s[i - 1].isNumber || s[i - 1] == "_" { return nil }
         var j: Int
         if s[i...].starts(with: "L(") { j = i + 2 } else if s[i...].starts(with: "tr(") { j = i + 3 } else { return nil }
         while j < s.count, s[j].isWhitespace { j += 1 }
-        return j < s.count && s[j] == "\"" ? j : nil
+        return j < s.count && (s[j] == "\"" || s[j] == "#") ? j : nil
+    }
+
+    /// 普通的一行字符串；多行字符串和 #"…"# 返回 nil。
+    private static func plainLiteral(_ s: [Character], _ start: Int) -> (text: String, end: Int)? {
+        s[start...].starts(with: "\"\"\"") ? nil : literal(s, start)
     }
 
     /// 读一个字符串字面量，去掉 \(…) 插值（里面可以再有字符串）。

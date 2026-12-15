@@ -366,7 +366,7 @@ final class AppModel {
         let risky = launch.items.filter { !$0.risks.isEmpty }.count
         if risky > 0 {
             list.append(HealthIssue(id: "launch", severity: .warning,
-                                    title: L("\(risky) 个启动项有风险", "\(risky) startup items look risky"),
+                                    title: L("\(risky) 个启动项需要检查", "\(risky) startup items to review"),
                                     actionTitle: L("查看", "Review"), target: .launchItems, settingsURL: nil))
         }
         if let r = junk.result, r.totalSize > 500 * 1024 * 1024 {
@@ -376,7 +376,7 @@ final class AppModel {
         }
         if security?.fullDiskAccess == false {
             list.append(HealthIssue(id: "fda", severity: .info,
-                                    title: L("完全磁盘访问权限未开启", "Full Disk Access is off"),
+                                    title: L("未开启完全磁盘访问权限，部分位置扫不到", "Full Disk Access is off, some places can’t be scanned"),
                                     actionTitle: L("去开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
         let order: [HealthIssue.Severity] = [.critical, .warning, .info]

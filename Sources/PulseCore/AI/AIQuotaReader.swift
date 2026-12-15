@@ -57,7 +57,7 @@ public struct AIQuotaReader: Sendable {
         case .notFound:
             return .failure(.notInstalled)
         case .unsafePermissions:
-            return .failure(.failed(tr("agy 的文件权限不安全，没有运行它", "agy can be changed by other users, so it wasn’t run")))
+            return .failure(.failed(tr("别的用户能改动 agy，没有运行它", "agy can be changed by other users, so it wasn’t run")))
         case .badSignature:
             return .failure(.failed(tr("agy 的签名对不上，没有运行它", "agy isn’t signed as expected, so it wasn’t run")))
         }

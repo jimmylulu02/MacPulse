@@ -134,7 +134,7 @@ private func readPID(_ url: URL) -> pid_t? {
 
     try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: agy.path)
     let writable = await AIQuotaReader(home: home).gemini(now: hardeningNow)
-    #expect(writable == .failure(.failed(tr("agy 的文件权限不安全，没有运行它", "agy can be changed by other users, so it wasn’t run"))))
+    #expect(writable == .failure(.failed(tr("别的用户能改动 agy，没有运行它", "agy can be changed by other users, so it wasn’t run"))))
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 

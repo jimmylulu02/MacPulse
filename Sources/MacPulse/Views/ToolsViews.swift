@@ -132,7 +132,6 @@ struct SpeedTestCompact: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .help(SpeedTestModel.costNote)
                 Button {
                     openMain()
                 } label: {
@@ -142,6 +141,9 @@ struct SpeedTestCompact: View {
             }
             .controlSize(.large)
             .buttonBorderShape(MenuBarPanel.buttonShape)
+            if !speed.running && speed.latest != nil {
+                Text(SpeedTestModel.costNote).font(.caption).foregroundStyle(.secondary)
+            }
         }
         // 读一下 Wi-Fi 状态，连着 Wi-Fi 时才能在这里选「只测 Wi-Fi」
         .task { await speed.refreshWiFi() }
@@ -260,8 +262,10 @@ struct SpeedTestView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .controlSize(.large)
-                            .help(SpeedTestModel.costNote)
                             SpeedTestRoutePicker()
+                        }
+                        if !speed.running && speed.latest != nil {
+                            Text(SpeedTestModel.costNote).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 14)

@@ -291,11 +291,11 @@ public enum JunkCategory: String, CaseIterable, Sendable, Identifiable, Hashable
     public var detail: String {
         switch self {
         case .userCaches: return tr("临时文件，需要时会重新生成", "Temporary files, recreated when needed")
-        case .userLogs: return tr("应用和系统的运行记录", "Records written by apps and the system")
-        case .xcodeJunk: return tr("编译产物和旧设备符号，编译时会重建", "Build products and old device symbols, rebuilt when you build")
-        case .developerCaches: return tr("包管理器的下载，需要时会重新下载", "Package manager downloads, fetched again when needed")
+        case .userLogs: return tr("应用和系统的运行记录", "App and system log files")
+        case .xcodeJunk: return tr("编译产物和设备符号，需要时会重建", "Build products and device symbols, recreated when needed")
+        case .developerCaches: return tr("包管理器缓存，需要时会重新下载", "Package manager cache, downloaded again when needed")
         case .browserCaches: return tr("不含浏览记录、Cookie 和密码", "Excludes history, cookies and passwords")
-        case .installerFiles: return tr("下载过的 .dmg 和 .pkg", "Downloaded .dmg and .pkg files")
+        case .installerFiles: return tr("已下载的 .dmg 和 .pkg 文件", "Downloaded .dmg and .pkg files")
         case .trash: return tr("清空后无法恢复", "Can’t be recovered after emptying")
         }
     }
@@ -667,8 +667,8 @@ public enum MaintenanceTask: String, CaseIterable, Sendable, Identifiable {
         case .flushDNS: return tr("网站打不开时用", "Use when websites won’t load")
         case .freeMemory: return tr("内存压力一直偏高时用", "Use when memory pressure stays high")
         case .reindexSpotlight: return tr("聚焦搜不到文件时用，需要较长时间", "Use when Spotlight can’t find files. Takes a while.")
-        case .rebuildLaunchServices: return tr("菜单里有重复或已删除的应用时用", "Use when the menu shows duplicate or deleted apps")
-        case .verifyStartupDisk: return tr("只检查，不修改", "Checks only, makes no changes")
+        case .rebuildLaunchServices: return tr("「打开方式」里有重复或已删除的应用时用", "Use when “Open With” shows duplicate or deleted apps")
+        case .verifyStartupDisk: return tr("只检查磁盘错误，不修改", "Checks for disk errors, changes nothing")
         }
     }
 

@@ -72,7 +72,7 @@ public enum SpeedTest {
     static func failureMessage(errorCode code: Int) -> String {
         switch code {
         case -1206 ... -1200:
-            return tr("测速被这个网络拦下，可能要先在浏览器里登录", "This network blocked the test. You may need to sign in first.")
+            return tr("安全连接失败，可能要先在浏览器里登录这个网络", "Secure connection failed. You may need to sign in from a browser.")
         case -1009, -1018, -1020:
             return tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now")
         case -1001:

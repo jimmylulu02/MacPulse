@@ -146,8 +146,8 @@ struct UninstallerView: View {
                         .buttonStyle(.glassProminent)
                         .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
                     }
-                    if apps.sharedIdentifierWarning {
-                        Label(L("还装着另一份「\(app.name)」，这些数据是共用的", "Another copy of “\(app.name)” shares this data"),
+                    if apps.sharedIdentifierWarning && !apps.leftovers.isEmpty {
+                        Label(L("另一份「\(app.name)」也在用资源库里的这些数据", "Another copy of “\(app.name)” uses this Library data too"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }
@@ -231,7 +231,8 @@ struct LaunchItemsView: View {
 
     private var removeMessage: String {
         guard let item = pendingRemove else { return "" }
-        return L("配置文件会移到废纸篓，可以放回。\n\(item.plistURL.path)", "Its file moves to the Trash. You can put it back.\n\(item.plistURL.path)")
+        return L("配置文件会移到废纸篓，放回并重新登录即可恢复。\n\(item.plistURL.path)",
+                 "Its file moves to the Trash. Put it back and log in again to undo.\n\(item.plistURL.path)")
     }
 
     private func row(_ item: LaunchItem) -> some View {
@@ -273,7 +274,7 @@ struct LaunchItemsView: View {
                 } else {
                     // 其他范围的启动项要管理员权限，这里移除不了
                     Divider()
-                    Button(L("在系统设置中管理…", "Manage in System Settings…")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
+                    Button(L("打开「登录项与扩展」", "Open Login Items & Extensions")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton)
@@ -340,15 +341,16 @@ struct SecurityView: View {
                 GroupPanel {
                     item(L("系统完整性保护（SIP）", "System Integrity Protection"),
                          L("防止系统文件被改动", "Protects system files from changes"),
-                         model.security?.sipEnabled, url: nil)
+                         model.security?.sipEnabled, url: nil,
+                         offHint: L("只能在恢复模式里开启", "Can only be turned on in Recovery"))
                     item("Gatekeeper",
-                         L("拦下来源不明的应用", "Blocks apps from unidentified developers"),
+                         L("阻止来源不明的应用", "Blocks apps from unidentified developers"),
                          model.security?.gatekeeperEnabled, url: SystemSettings.privacy)
                     item("FileVault",
                          L("加密整个磁盘", "Encrypts your disk"),
                          model.security?.fileVaultOn, url: SystemSettings.fileVault)
                     item(L("防火墙", "Firewall"),
-                         L("拦下未经允许的连入", "Blocks unwanted incoming connections"),
+                         L("阻止未经允许的传入连接", "Blocks unwanted incoming connections"),
                          model.security?.firewallEnabled, url: SystemSettings.firewall)
                     item(L("完全磁盘访问权限（MacPulse）", "Full Disk Access (MacPulse)"),
                          L("扫描废纸篓等受保护的位置时需要", "Needed to scan the Trash and other protected places"),
@@ -356,7 +358,7 @@ struct SecurityView: View {
                 }
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }
                 if !risky.isEmpty {
-                    SectionTitle(title: L("需要看一眼的启动项", "Startup Items to Review"), trailing: "\(risky.count)")
+                    SectionTitle(title: L("需要检查的启动项", "Startup Items to Review"), trailing: "\(risky.count)")
                     GroupPanel {
                         ForEach(Array(risky.prefix(5).enumerated()), id: \.element.id) { index, i in
                             let owner = model.launch.owner(of: i)
@@ -390,7 +392,7 @@ struct SecurityView: View {
         .task { if !model.launch.loaded { await model.launch.scan() } }
     }
 
-    private func item(_ title: String, _ detail: String, _ on: Bool?, url: URL?, last: Bool = false) -> some View {
+    private func item(_ title: String, _ detail: String, _ on: Bool?, url: URL?, offHint: String? = nil, last: Bool = false) -> some View {
         PanelRow(showDivider: !last) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -406,6 +408,9 @@ struct SecurityView: View {
                 }
                 if on == false, let url {
                     Button(L("打开设置", "Open Settings")) { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                }
+                if on == false, let offHint {
+                    Text(offHint).font(.callout).foregroundStyle(.secondary)
                 }
             }
         }

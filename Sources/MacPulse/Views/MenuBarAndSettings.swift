@@ -288,10 +288,15 @@ struct MenuBarPanel: View {
 // MARK: - 设置
 
 struct SettingsView: View {
+    @Environment(Prefs.self) private var prefs
+    @Environment(AppModel.self) private var model
+
     var body: some View {
+        // 高度正好放下内容；「登录时自动打开」失败时底下多一行说明。
+        // 英文的「清理方式」选项更长，会排成两行，窗口要高一些
         TabView {
-            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: 435) }
-            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: 270) }
+            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: model.ui.loginError == nil ? 435 : 490) }
+            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: prefs.isChinese ? 270 : 315) }
         }
         .frame(width: 520)
     }
@@ -315,7 +320,7 @@ private struct GeneralSettings: View {
             Picker(L("语言", "Language"), selection: $prefs.language) {
                 ForEach(AppLanguage.allCases) { Text($0.label).tag($0) }
             }
-            Text(L("系统菜单在重新打开 MacPulse 后切换", "System menus switch after you reopen MacPulse"))
+            Text(L("系统菜单在退出并重新打开 MacPulse 后切换", "System menus switch after you quit and reopen MacPulse"))
                 .font(.callout).foregroundStyle(.secondary)
 
             Section(L("菜单栏", "Menu Bar")) {
@@ -327,7 +332,7 @@ private struct GeneralSettings: View {
             }
 
             Section(L("监控", "Monitoring")) {
-                Picker(L("刷新频率", "Refresh"), selection: $prefs.refreshInterval) {
+                Picker(L("窗口打开时的刷新频率", "Refresh while open"), selection: $prefs.refreshInterval) {
                     Text(L("每秒", "Every second")).tag(1.0)
                     Text(L("每 2 秒", "Every 2 seconds")).tag(2.0)
                     Text(L("每 5 秒", "Every 5 seconds")).tag(5.0)

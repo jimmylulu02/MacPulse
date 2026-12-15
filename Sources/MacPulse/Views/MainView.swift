@@ -266,7 +266,7 @@ struct OverviewView: View {
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }.count
                 PanelRow {
                     Image(systemName: "power").frame(width: 20).foregroundStyle(.secondary)
-                    Text(L("有风险的启动项", "Risky startup items"))
+                    Text(L("需要检查的启动项", "Startup items to review"))
                     Spacer()
                     Text("\(risky)").fontWeight(.semibold).monospacedDigit()
                     Button(L("查看", "Review")) { model.selection = .launchItems }

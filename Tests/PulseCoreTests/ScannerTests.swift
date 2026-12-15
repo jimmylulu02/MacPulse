@@ -153,7 +153,7 @@ private final class ScanUpdates: @unchecked Sendable {
         let result = await scan.scan(categories: [.trash])
         #expect(result.issues == [
             ScanIssue(path: trash.path,
-                      reason: "读取废纸篓需要完全磁盘访问权限"),
+                      reason: "没有权限读取废纸篓，可能需要完全磁盘访问权限"),
         ])
     }
 }
