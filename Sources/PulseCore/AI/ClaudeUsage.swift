@@ -68,7 +68,7 @@ enum ClaudeUsage {
             return .failure(.failed(problem))
         }
         guard let quota = parse(json: data, now: now, plan: creds.plan) else {
-            return .failure(.failed(tr("额度数据的格式看不懂，可能接口改了", "The usage data has an unexpected format")))
+            return .failure(.failed(tr("读不懂返回的额度数据", "The usage data has an unexpected format")))
         }
         return .success(quota)
     }
@@ -97,8 +97,7 @@ enum ClaudeUsage {
         switch status {
         case 200: return nil
         case 300..<400:
-            return tr("Anthropic 的接口把请求转到了别的地址，出于安全没有跟过去",
-                      "Anthropic’s server tried to send the request somewhere else, so MacPulse stopped for safety")
+            return tr("请求被转到别的地址，已停止", "The request was redirected elsewhere, so it was stopped")
         case 401, 403: return expiredMessage
         case 429: return tr("查询太频繁，过一会儿再看", "Too many requests. Try again in a while.")
         default: return tr("Anthropic 返回了错误（\(status)）", "Anthropic returned an error (\(status))")
@@ -106,7 +105,7 @@ enum ClaudeUsage {
     }
 
     static var expiredMessage: String {
-        tr("Claude Code 的登录已过期，打开一次 Claude Code 就会自动续上", "Claude Code’s sign-in has expired. Open Claude Code once to renew it.")
+        tr("登录已过期，打开一次 Claude Code 即可", "Sign-in expired. Open Claude Code once to renew it.")
     }
 
     /// 解析接口返回：{"five_hour": {"utilization": 23.0, "resets_at": "2026-…"}, "seven_day": {…}, …}

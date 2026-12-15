@@ -138,13 +138,13 @@ final class AIQuotaModel {
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {
         switch (error, provider) {
         case (.notInstalled, .claude):
-            return L("没找到 Claude Code 的登录信息，先在 Claude Code 里登录一次", "No Claude Code sign-in found. Sign in to Claude Code first.")
+            return L("先在 Claude Code 里登录一次", "Sign in to Claude Code first")
         case (.notInstalled, .codex):
             return L("这台 Mac 上没有找到 Codex", "Codex isn’t installed on this Mac")
         case (.notInstalled, .gemini):
             return L("没有找到 Antigravity 命令行工具（agy）", "The Antigravity command-line tool (agy) wasn’t found")
         case (.noData, .codex):
-            return L("还没有额度记录，用一次 Codex 后再看", "No usage recorded yet. Use Codex once, then check again.")
+            return L("用一次 Codex 后才有数据", "Use Codex once to see your usage")
         case (.noData, _):
             return L("暂时没有额度数据", "No usage data yet")
         case (.failed(let reason), _):
@@ -315,6 +315,9 @@ final class SpeedTestModel {
         if rpm >= 300 { return (L("一般", "Fair"), .warning) }
         return (L("较差", "Poor"), .critical)
     }
+
+    /// 测一次要花的时间和流量。
+    static var costNote: String { L("约 15 秒，会用掉几百 MB 流量", "About 15 seconds, uses a few hundred MB of data") }
 
     static func connectionText(_ kind: ConnectionKind) -> String {
         switch kind {

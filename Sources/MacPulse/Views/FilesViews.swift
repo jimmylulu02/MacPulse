@@ -18,8 +18,7 @@ struct LargeFilesView: View {
                 ContentUnavailableView {
                     Label(L("查找占地方的大文件", "Find Large Files"), systemImage: "doc.text.magnifyingglass")
                 } description: {
-                    Text(L("在你的家目录里找出 \(prefs.largeFileThresholdMB) MB 以上的文件，按大小和上次打开时间排好，方便你决定留哪些。不会扫描「资源库」和废纸篓。",
-                           "Finds files over \(prefs.largeFileThresholdMB) MB in your home folder, sorted by size and when you last opened them. Library and Trash are skipped."))
+                    Text(L("家目录里 \(prefs.largeFileThresholdMB) MB 以上的文件", "Files over \(prefs.largeFileThresholdMB) MB in your home folder"))
                 } actions: {
                     Button(L("开始查找", "Start")) { Task { await large.scan(thresholdMB: prefs.largeFileThresholdMB) } }
                         .controlSize(.large)
@@ -160,9 +159,6 @@ struct SpaceLensView: View {
             if space.trail.isEmpty {
                 ContentUnavailableView {
                     Label(L("看看空间都去哪了", "See What’s Using Space"), systemImage: "chart.pie")
-                } description: {
-                    Text(L("逐层算出每个文件夹占了多少空间，点进去一层层往下看。家目录第一次分析可能要一分钟左右。",
-                           "Measures every folder so you can drill down to what takes space. The first pass over your home folder can take about a minute."))
                 } actions: {
                     Button(L("分析家目录", "Analyze Home Folder")) { Task { await space.start() } }
                         .controlSize(.large)

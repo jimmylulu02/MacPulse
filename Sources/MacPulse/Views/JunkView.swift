@@ -84,8 +84,6 @@ struct JunkView: View {
     private var idle: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageIntro(text: L("找出可以安全删掉的缓存、日志、开发工具缓存和安装包。扫描只读取文件，不会删除任何东西；清理前你可以逐项勾选。",
-                                  "Find caches, logs, developer caches and installers you can safely remove. Scanning only reads files; you choose what to clean."))
                 GroupPanel {
                     ForEach(Array(JunkCategory.allCases.enumerated()), id: \.element) { index, c in
                         PanelRow(showDivider: index < JunkCategory.allCases.count - 1) {

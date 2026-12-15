@@ -290,13 +290,13 @@ public enum JunkCategory: String, CaseIterable, Sendable, Identifiable, Hashable
 
     public var detail: String {
         switch self {
-        case .userCaches: return tr("应用为加快速度存下的临时文件，删除后会按需重新生成。", "Temporary files apps keep to run faster. They are recreated when needed.")
-        case .userLogs: return tr("应用和系统写下的运行记录与崩溃报告，一般不再需要。", "Activity logs and crash reports written by apps and the system. Usually no longer needed.")
-        case .xcodeJunk: return tr("编译中间产物和旧设备调试符号，下次编译时会重建。", "Build products and old device symbols. Rebuilt the next time you build.")
-        case .developerCaches: return tr("包管理器下载过的安装包缓存，需要时会重新下载。", "Package manager download caches. Downloaded again when needed.")
-        case .browserCaches: return tr("网页图片、脚本等缓存，不含浏览记录、Cookie 和密码。", "Cached images and scripts from websites. History, cookies and passwords are not touched.")
-        case .installerFiles: return tr("已经下载过的 .dmg / .pkg 安装包，装好后通常可以删掉。", "Downloaded .dmg and .pkg installers. Usually safe to remove once installed.")
-        case .trash: return tr("废纸篓里的文件，清空后无法恢复。", "Files in the Trash. They can’t be recovered after emptying.")
+        case .userCaches: return tr("临时文件，需要时会重新生成", "Temporary files, recreated when needed")
+        case .userLogs: return tr("应用和系统的运行记录", "Records written by apps and the system")
+        case .xcodeJunk: return tr("编译产物和旧设备符号，编译时会重建", "Build products and old device symbols, rebuilt when you build")
+        case .developerCaches: return tr("包管理器的下载，需要时会重新下载", "Package manager downloads, fetched again when needed")
+        case .browserCaches: return tr("不含浏览记录、Cookie 和密码", "Excludes history, cookies and passwords")
+        case .installerFiles: return tr("下载过的 .dmg 和 .pkg", "Downloaded .dmg and .pkg files")
+        case .trash: return tr("清空后无法恢复", "Can’t be recovered after emptying")
         }
     }
 }
@@ -664,11 +664,11 @@ public enum MaintenanceTask: String, CaseIterable, Sendable, Identifiable {
 
     public var detail: String {
         switch self {
-        case .flushDNS: return tr("网站打不开或解析到旧地址时用。", "Use when websites won’t load or resolve to an old address.")
-        case .freeMemory: return tr("清掉不活跃的文件缓存。macOS 平时会自己管理内存，只在内存压力持续偏高时才值得用。", "Clears inactive file cache. macOS manages memory on its own; only worth it when memory pressure stays high.")
-        case .reindexSpotlight: return tr("聚焦搜不到文件、或者一直在索引时用。需要较长时间。", "Use when Spotlight can’t find files or never finishes indexing. Takes a while.")
-        case .rebuildLaunchServices: return tr("「打开方式」菜单里出现重复或已删除的应用时用。", "Use when the “Open With” menu shows duplicate or deleted apps.")
-        case .verifyStartupDisk: return tr("只读检查磁盘文件系统有没有错误，不做修改。", "Read-only check of the file system for errors. Makes no changes.")
+        case .flushDNS: return tr("网站打不开时用", "Use when websites won’t load")
+        case .freeMemory: return tr("内存压力一直偏高时用", "Use when memory pressure stays high")
+        case .reindexSpotlight: return tr("聚焦搜不到文件时用，需要较长时间", "Use when Spotlight can’t find files. Takes a while.")
+        case .rebuildLaunchServices: return tr("菜单里有重复或已删除的应用时用", "Use when the menu shows duplicate or deleted apps")
+        case .verifyStartupDisk: return tr("只检查，不修改", "Checks only, makes no changes")
         }
     }
 

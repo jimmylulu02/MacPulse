@@ -209,7 +209,7 @@ struct RemovalBanner: View {
                     .accessibilityLabel(L("关闭提示", "Dismiss"))
             }
             if movedToTrash && !result.removed.isEmpty {
-                Text(L("清空废纸篓后才会真正释放空间；在废纸篓里可以把它们放回原处。", "Space is freed when you empty the Trash. You can put items back from the Trash."))
+                Text(L("清空废纸篓后才会释放空间", "Space is freed when you empty the Trash"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -239,8 +239,7 @@ struct FullDiskAccessBanner: View {
         HStack(spacing: 10) {
             Image(systemName: "lock.trianglebadge.exclamationmark")
                 .foregroundStyle(.orange)
-            Text(L("有 \(unreadableCount) 个位置没有权限读取。开启「完全磁盘访问权限」后可以扫描到更多。",
-                   "\(unreadableCount) locations couldn’t be read. Turn on Full Disk Access to scan them."))
+            Text(L("\(unreadableCount) 个位置需要「完全磁盘访问权限」", "\(unreadableCount) locations need Full Disk Access"))
             Spacer()
             Button(L("打开系统设置", "Open System Settings")) {
                 NSWorkspace.shared.open(SystemSettings.fullDiskAccess)
@@ -268,15 +267,5 @@ struct FileIcon: View {
 enum Finder {
     static func reveal(_ urls: [URL]) {
         NSWorkspace.shared.activateFileViewerSelecting(urls)
-    }
-}
-
-/// 页面顶部的说明文字。
-struct PageIntro: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

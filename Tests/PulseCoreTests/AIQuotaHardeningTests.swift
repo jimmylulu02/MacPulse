@@ -129,14 +129,12 @@ private func readPID(_ url: URL) -> pid_t? {
     try writeScript("/usr/bin/touch '\(marker.path)'", to: agy)
 
     let result = await AIQuotaReader(home: home).gemini(now: hardeningNow)
-    #expect(result == .failure(.failed(tr("Antigravity 命令行工具（agy）的签名对不上，出于安全没有运行它",
-                                          "The Antigravity command-line tool (agy) isn’t signed as expected, so MacPulse didn’t run it"))))
+    #expect(result == .failure(.failed(tr("agy 的签名对不上，没有运行它", "agy isn’t signed as expected, so it wasn’t run"))))
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 
     try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: agy.path)
     let writable = await AIQuotaReader(home: home).gemini(now: hardeningNow)
-    #expect(writable == .failure(.failed(tr("Antigravity 命令行工具（agy）的文件权限不安全（别人也能改它），出于安全没有运行它",
-                                            "The Antigravity command-line tool (agy) can be changed by other users, so MacPulse didn’t run it"))))
+    #expect(writable == .failure(.failed(tr("agy 的文件权限不安全，没有运行它", "agy can be changed by other users, so it wasn’t run"))))
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 

@@ -113,8 +113,7 @@ struct SpeedTestCompact: View {
                 } else if let r = speed.latest {
                     SpeedTestNumbers(result: r, compact: true).transition(.opacity)
                 } else {
-                    Text(L("测一下当前网络的下载、上传速度和延迟。大约 15 秒，会用掉几百 MB 流量。",
-                           "Measure your current download and upload speed and latency. Takes about 15 seconds and uses a few hundred MB of data."))
+                    Text(SpeedTestModel.costNote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -133,6 +132,7 @@ struct SpeedTestCompact: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
+                .help(SpeedTestModel.costNote)
                 Button {
                     openMain()
                 } label: {
@@ -239,8 +239,6 @@ struct SpeedTestView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageIntro(text: L("用 macOS 自带的测速工具（连接苹果的测速服务器）测当前网络的下载、上传速度和响应能力。一次大约 15 秒，会用掉几百 MB 流量，用手机热点时请留意。",
-                                  "Uses macOS’s built-in tool (Apple’s test servers) to measure download and upload speed and responsiveness. A test takes about 15 seconds and uses a few hundred MB of data — keep that in mind on a hotspot."))
                 GroupPanel {
                     VStack(alignment: .leading, spacing: 14) {
                         if speed.running {
@@ -248,7 +246,7 @@ struct SpeedTestView: View {
                         } else if let r = speed.latest {
                             SpeedTestNumbers(result: r)
                         } else {
-                            Text(L("还没有测过。", "No test yet.")).foregroundStyle(.secondary)
+                            Text(SpeedTestModel.costNote).foregroundStyle(.secondary)
                         }
                         if let err = speed.errorMessage {
                             Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange)
@@ -262,6 +260,7 @@ struct SpeedTestView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .controlSize(.large)
+                            .help(SpeedTestModel.costNote)
                             SpeedTestRoutePicker()
                         }
                     }
@@ -326,8 +325,7 @@ struct SpeedTestView: View {
                 }
             }
             if let r = speed.latest, r.connection != .wifi, speed.wifi?.connected == true {
-                Text(L("上面的测速走的是\(SpeedTestModel.connectionText(r.connection))，不是 Wi-Fi：系统会优先用有线网络。想单独测 Wi-Fi，把「测速网络」选成 Wi-Fi。",
-                       "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi — macOS prefers the wired connection. To test Wi-Fi alone, set Network to Wi-Fi."))
+                Text(L("上面测的是\(SpeedTestModel.connectionText(r.connection))，不是 Wi-Fi", "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

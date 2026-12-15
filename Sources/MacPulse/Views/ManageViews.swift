@@ -43,7 +43,7 @@ struct UninstallerView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { apps.pending = nil }
         } message: {
-            Text(L("这个应用正在运行，卸载前需要退出。未保存的内容可能会丢失。", "The app is running and needs to quit first. Unsaved work may be lost."))
+            Text(L("未保存的内容可能会丢失。", "Unsaved work may be lost."))
         }
     }
 
@@ -147,14 +147,12 @@ struct UninstallerView: View {
                         .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
                     }
                     if apps.sharedIdentifierWarning {
-                        Label(L("还装着另一份同样标识的「\(app.name)」，资源库里的数据是它们共用的，所以一项都没有默认勾选。",
-                                "Another copy of “\(app.name)” with the same identifier is installed. Its Library data is shared, so nothing is preselected."),
+                        Label(L("还装着另一份「\(app.name)」，这些数据是共用的", "Another copy of “\(app.name)” shares this data"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }
                     if let name = apps.quitFailedAppName {
-                        Label(L("「\(name)」没有退出，卸载没有执行。请先在应用里保存并退出，再试一次。",
-                                "“\(name)” didn’t quit, so nothing was removed. Save your work and quit it, then try again."),
+                        Label(L("「\(name)」没有退出，所以没有卸载", "“\(name)” didn’t quit, so it wasn’t uninstalled"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }
@@ -165,9 +163,7 @@ struct UninstallerView: View {
                 .padding(22)
             }
         } else {
-            ContentUnavailableView(L("选择一个应用", "Select an App"), systemImage: "square.grid.2x2",
-                                   description: Text(L("卸载时会把应用和它留在「资源库」里的设置、缓存一起移到废纸篓，可以随时放回。",
-                                                       "Uninstalling moves the app and its settings and caches in Library to the Trash. You can put them back anytime.")))
+            ContentUnavailableView(L("选择一个应用", "Select an App"), systemImage: "square.grid.2x2")
         }
     }
 }
@@ -192,11 +188,9 @@ struct LaunchItemsView: View {
                         Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange)
                     }
                     Section {
-                        Text(L("这些是开机或登录时自动在后台运行的程序。被标了风险的不一定是坏东西，但值得看一眼：比如程序已经被删了（卸载残留），或者没有签名。只有「当前用户」的启动项可以在这里移除；其他的需要管理员权限，请在「系统设置 › 通用 › 登录项与扩展」里管理。",
-                               "These programs run in the background at startup or login. A flag doesn’t mean it’s harmful, but it’s worth a look — for example, its program was deleted, or it isn’t signed. Only items for the current user can be removed here; manage others in System Settings › General › Login Items & Extensions."))
-                            .foregroundStyle(.secondary)
                         Button(L("打开「登录项与扩展」", "Open Login Items & Extensions")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
                             .buttonStyle(.link)
+                            .listRowSeparator(.hidden)
                     }
                     ForEach([LaunchItemScope.userAgent, .globalAgent, .globalDaemon], id: \.self) { scope in
                         let items = launch.items.filter { $0.scope == scope }
@@ -237,8 +231,7 @@ struct LaunchItemsView: View {
 
     private var removeMessage: String {
         guard let item = pendingRemove else { return "" }
-        return L("会先停止这个后台程序（\(item.label)），再把它的配置文件移到废纸篓。放回原处并重新登录即可恢复。\n配置文件：\(item.plistURL.path)",
-                 "The background program (\(item.label)) stops and its file moves to the Trash. Put it back and log in again to restore it.\nFile: \(item.plistURL.path)")
+        return L("配置文件会移到废纸篓，可以放回。\n\(item.plistURL.path)", "Its file moves to the Trash. You can put it back.\n\(item.plistURL.path)")
     }
 
     private func row(_ item: LaunchItem) -> some View {
@@ -277,6 +270,10 @@ struct LaunchItemsView: View {
                 if item.scope == .userAgent {
                     Divider()
                     Button(L("停止并移除…", "Stop and Remove…")) { pendingRemove = item }
+                } else {
+                    // 其他范围的启动项要管理员权限，这里移除不了
+                    Divider()
+                    Button(L("在系统设置中管理…", "Manage in System Settings…")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton)
@@ -340,25 +337,21 @@ struct SecurityView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageIntro(text: L("macOS 自带的几道防线现在的状态。这里只读取状态，不会替你修改任何安全设置。",
-                                  "The state of macOS’s built-in protections. MacPulse only reads them and never changes your security settings."))
                 GroupPanel {
                     item(L("系统完整性保护（SIP）", "System Integrity Protection"),
-                         L("防止系统文件被改动。除非你在做底层开发，否则应保持开启。只能在恢复模式里修改。",
-                           "Protects system files from modification. Keep it on unless you do low-level development. Can only be changed in Recovery."),
+                         L("防止系统文件被改动", "Protects system files from changes"),
                          model.security?.sipEnabled, url: nil)
                     item("Gatekeeper",
-                         L("只允许打开来自 App Store 和已认证开发者的应用。", "Only allows apps from the App Store and identified developers."),
+                         L("拦下来源不明的应用", "Blocks apps from unidentified developers"),
                          model.security?.gatekeeperEnabled, url: SystemSettings.privacy)
                     item("FileVault",
-                         L("加密整个磁盘，电脑丢了别人也读不到数据。", "Encrypts your disk so data stays private if your Mac is lost."),
+                         L("加密整个磁盘", "Encrypts your disk"),
                          model.security?.fileVaultOn, url: SystemSettings.fileVault)
                     item(L("防火墙", "Firewall"),
-                         L("阻止其他设备未经允许连到你的 Mac。在公共网络上尤其建议开启。", "Blocks unwanted incoming connections. Recommended on public networks."),
+                         L("拦下未经允许的连入", "Blocks unwanted incoming connections"),
                          model.security?.firewallEnabled, url: SystemSettings.firewall)
                     item(L("完全磁盘访问权限（MacPulse）", "Full Disk Access (MacPulse)"),
-                         L("开启后 MacPulse 才能扫描废纸篓、邮件附件等受保护的位置。重新编译或更新 MacPulse 后可能需要重新开启。",
-                           "Lets MacPulse scan protected places such as the Trash. You may need to turn it on again after MacPulse is rebuilt or updated."),
+                         L("扫描废纸篓等受保护的位置时需要", "Needed to scan the Trash and other protected places"),
                          model.security?.fullDiskAccess, url: SystemSettings.fullDiskAccess, last: true)
                 }
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }
@@ -431,8 +424,6 @@ struct MaintenanceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageIntro(text: L("系统自带的维护命令。标了「需要管理员密码」的会弹出系统密码框，MacPulse 不会看到你的密码。",
-                                  "Built-in maintenance commands. Ones marked “Needs administrator password” show the system password dialog; MacPulse never sees your password."))
                 GroupPanel {
                     ForEach(Array(MaintenanceTask.allCases.enumerated()), id: \.element) { index, task in
                         taskRow(task, last: index == MaintenanceTask.allCases.count - 1)

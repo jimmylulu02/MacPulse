@@ -290,8 +290,8 @@ struct MenuBarPanel: View {
 struct SettingsView: View {
     var body: some View {
         TabView {
-            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: 480) }
-            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: 340) }
+            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: 435) }
+            Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: 270) }
         }
         .frame(width: 520)
     }
@@ -315,8 +315,7 @@ private struct GeneralSettings: View {
             Picker(L("语言", "Language"), selection: $prefs.language) {
                 ForEach(AppLanguage.allCases) { Text($0.label).tag($0) }
             }
-            Text(L("切换后立即生效。「编辑」「窗口」等系统菜单会在下次打开 MacPulse 时切换。",
-                   "Takes effect right away. System menus such as Edit and Window switch the next time you open MacPulse."))
+            Text(L("系统菜单在重新打开 MacPulse 后切换", "System menus switch after you reopen MacPulse"))
                 .font(.callout).foregroundStyle(.secondary)
 
             Section(L("菜单栏", "Menu Bar")) {
@@ -333,8 +332,6 @@ private struct GeneralSettings: View {
                     Text(L("每 2 秒", "Every 2 seconds")).tag(2.0)
                     Text(L("每 5 秒", "Every 5 seconds")).tag(5.0)
                 }
-                Text(L("窗口和面板都关着时，自动放慢到每 5 秒一次以省电。", "When no window or panel is open, MacPulse slows to every 5 seconds to save power."))
-                    .font(.callout).foregroundStyle(.secondary)
             }
 
             Section(L("启动", "Startup")) {
@@ -371,9 +368,6 @@ private struct CleaningSettings: View {
                     ForEach(RemovalChoice.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.radioGroup)
-                Text(L("「移到废纸篓」更安全，但要清空废纸篓后才会释放空间。清空废纸篓本身始终是永久删除，会先问你。",
-                       "Moving to the Trash is safer, but space is freed only after you empty the Trash. Emptying the Trash is always permanent and asks first."))
-                    .font(.callout).foregroundStyle(.secondary)
             }
             Section(L("大文件", "Large Files")) {
                 Picker(L("至少多大才列出", "Minimum size"), selection: $prefs.largeFileThresholdMB) {
@@ -390,8 +384,6 @@ private struct CleaningSettings: View {
                         Finder.reveal([dir])
                     }
                 }
-                Text(L("每次清理都会记下删了什么、多大、成功与否。", "Every cleanup records what was removed, its size and whether it worked."))
-                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

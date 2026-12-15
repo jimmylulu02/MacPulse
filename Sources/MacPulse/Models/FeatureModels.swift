@@ -524,7 +524,7 @@ final class UninstallerModel {
         defer { uninstalling = false }
         guard await stillSameBundle(job.app) else {
             lastRemoval = RemovalResult(removed: [], freedBytes: 0, failures: [RemovalFailure(
-                url: job.app.url, reason: L("应用在列出之后被移动或替换了，请点「重新读取」", "The app was moved or replaced after the list was read. Reload and try again."))])
+                url: job.app.url, reason: L("应用已被移动或替换，请重新读取", "The app was moved or replaced. Reload and try again."))])
             lastRemovedAppName = job.app.name
             return
         }
@@ -544,7 +544,7 @@ final class UninstallerModel {
         // 等待退出期间也可能被换掉，删除前再核对一次
         guard await stillSameBundle(app) else {
             lastRemoval = RemovalResult(removed: [], freedBytes: 0, failures: [RemovalFailure(
-                url: appURL, reason: L("应用在列出之后被移动或替换了，请点「重新读取」", "The app was moved or replaced after the list was read. Reload and try again."))])
+                url: appURL, reason: L("应用已被移动或替换，请重新读取", "The app was moved or replaced. Reload and try again."))])
             lastRemovedAppName = app.name
             return
         }

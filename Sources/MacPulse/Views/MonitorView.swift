@@ -73,8 +73,8 @@ struct MonitorView: View {
             Button(L("取消", "Cancel"), role: .cancel) { model.ui.processActionPending = nil }
         } message: {
             Text(model.ui.processActionPending?.force == true
-                 ? L("进程会立即结束，未保存的内容会丢失。", "The process ends immediately. Unsaved changes will be lost.")
-                 : L("会给这个进程发送结束信号，它可能来不及保存未存的内容。", "MacPulse sends this process a terminate signal. It may not get to save unsaved changes."))
+                 ? L("未保存的内容会丢失。", "Unsaved changes will be lost.")
+                 : L("未保存的内容可能会丢失。", "Unsaved changes may be lost."))
         }
     }
 

@@ -213,8 +213,7 @@ final class AppModel {
     private func stillSameProcess(_ p: ProcessSample) -> Bool {
         let ok = Self.isSameProcess(p)
         if !ok {
-            ui.processActionError = L("没能结束「\(p.name)」：它可能已经退出，或者这个编号已经换成了别的进程。列表刷新后再试。",
-                                      "Couldn’t end “\(p.name)”. It may have quit already, or its ID now belongs to another process. Try again after the list refreshes.")
+            ui.processActionError = L("「\(p.name)」可能已经退出，列表刷新后再试", "“\(p.name)” may have quit already. Try again after the list refreshes.")
         }
         return ok
     }
@@ -377,7 +376,7 @@ final class AppModel {
         }
         if security?.fullDiskAccess == false {
             list.append(HealthIssue(id: "fda", severity: .info,
-                                    title: L("未开启完全磁盘访问权限，部分位置扫不到", "Full Disk Access is off, some places can’t be scanned"),
+                                    title: L("完全磁盘访问权限未开启", "Full Disk Access is off"),
                                     actionTitle: L("去开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
         let order: [HealthIssue.Severity] = [.critical, .warning, .info]

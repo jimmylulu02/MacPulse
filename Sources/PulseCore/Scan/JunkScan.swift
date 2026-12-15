@@ -236,7 +236,7 @@ struct JunkScan {
         }
         let reason: String
         if category == .trash {
-            reason = tr("没有权限读取废纸篓（需要在「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里允许 MacPulse）", "No permission to read the Trash (allow MacPulse in System Settings › Privacy & Security › Full Disk Access)")
+            reason = tr("读取废纸篓需要完全磁盘访问权限", "Reading the Trash needs Full Disk Access")
         } else if (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError) ||
             (posix?.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(posix?.code ?? 0)) {
             reason = tr("没有权限读取（可能需要完全磁盘访问权限）", "No permission to read (Full Disk Access may be needed)")
