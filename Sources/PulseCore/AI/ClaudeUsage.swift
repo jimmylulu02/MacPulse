@@ -33,9 +33,9 @@ enum ClaudeUsage {
         case .found(let c): creds = c
         case .notFound: return .failure(.notInstalled)
         case .denied:
-            return .failure(.failed(tr("没有获得读取 Claude Code 登录信息的许可", "MacPulse wasn’t allowed to read Claude Code’s sign-in")))
+            return .failure(.failed(tr("未获准读取 Claude Code 登录信息", "MacPulse was not allowed to read Claude Code sign-in information")))
         case .unreadable:
-            return .failure(.failed(tr("读不懂 Claude Code 的登录信息", "Couldn’t read Claude Code’s sign-in")))
+            return .failure(.failed(tr("无法读取 Claude Code 登录信息", "Could not read Claude Code sign-in information")))
         }
         if let expires = creds.expiresAt, expires <= now {
             return .failure(.failed(expiredMessage))
@@ -62,13 +62,13 @@ enum ClaudeUsage {
             (data, response) = try await session.data(for: request)
         } catch {
             if isCancellation(error) { return .failure(.failed(cancelledMessage)) }
-            return .failure(.failed(tr("连不上 Anthropic，请检查网络", "Couldn’t reach Anthropic. Check your network.")))
+            return .failure(.failed(tr("无法连接 Anthropic，请检查网络连接", "Could not reach Anthropic. Check your network connection.")))
         }
         if let problem = statusProblem((response as? HTTPURLResponse)?.statusCode ?? 0) {
             return .failure(.failed(problem))
         }
         guard let quota = parse(json: data, now: now, plan: creds.plan) else {
-            return .failure(.failed(tr("读不懂返回的额度数据", "The usage data has an unexpected format")))
+            return .failure(.failed(tr("返回的额度数据格式异常", "The usage data has an unexpected format")))
         }
         return .success(quota)
     }
@@ -97,15 +97,15 @@ enum ClaudeUsage {
         switch status {
         case 200: return nil
         case 300..<400:
-            return tr("请求被转到别的地址，已停止", "The request was redirected elsewhere, so it was stopped")
+            return tr("请求被重定向到其他地址，已停止", "The request was redirected to another address and was stopped")
         case 401, 403: return expiredMessage
-        case 429: return tr("查询太频繁，过一会儿再看", "Too many requests. Try again in a while.")
+        case 429: return tr("查询过于频繁，请稍后重试", "Too many requests. Try again later.")
         default: return tr("Anthropic 返回了错误（\(status)）", "Anthropic returned an error (\(status))")
         }
     }
 
     static var expiredMessage: String {
-        tr("登录已过期，打开一次 Claude Code 即可", "Sign-in expired. Open Claude Code once to renew it.")
+        tr("登录已过期，请打开 Claude Code 以续期", "Sign-in expired. Open Claude Code to renew it.")
     }
 
     /// 解析接口返回：{"five_hour": {"utilization": 23.0, "resets_at": "2026-…"}, "seven_day": {…}, …}

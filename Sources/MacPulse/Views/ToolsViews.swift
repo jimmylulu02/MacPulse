@@ -84,7 +84,7 @@ struct AIQuotaList: View {
                 Text(w.kind == .fiveHour ? L("5 小时", "5-hour") : L("本周", "Weekly"))
                     .frame(width: 52, alignment: .leading)
                 LevelBar(value: remaining, tone: tone)
-                Text(L("剩 \(Fmt.percent(remaining))", "\(Fmt.percent(remaining)) left"))
+                Text(L("剩余 \(Fmt.percent(remaining))", "\(Fmt.percent(remaining)) left"))
                     .fontWeight(.semibold).monospacedDigit()
                     .frame(width: 70, alignment: .trailing)
             }
@@ -128,19 +128,16 @@ struct SpeedTestCompact: View {
                 Button {
                     speed.running ? speed.cancel() : speed.start()
                 } label: {
-                    Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("再测一次", "Test Again"))
-                        .frame(maxWidth: .infinity)
+                    Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("重新测速", "Test Again"))
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(PanelButtonStyle(prominent: true))
                 Button {
                     openMain()
                 } label: {
-                    Text(L("详细信息", "Details")).frame(maxWidth: .infinity)
+                    Text(L("详细信息", "Details"))
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(PanelButtonStyle())
             }
-            .controlSize(.large)
-            .buttonBorderShape(MenuBarPanel.buttonShape)
             if !speed.running && speed.latest != nil {
                 Text(SpeedTestModel.costNote).font(.caption).foregroundStyle(.secondary)
             }
@@ -179,7 +176,7 @@ struct SpeedTestProgress: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("正在测速…", "Testing…")).font(.headline)
                 ProgressView(value: min(elapsed / total, 0.97))
-                Text(L("已用 \(Int(elapsed)) 秒，大约需要 \(Int(total)) 秒", "\(Int(elapsed)) s of about \(Int(total)) s"))
+                Text(L("已用 \(Int(elapsed)) 秒，约需 \(Int(total)) 秒", "\(Int(elapsed)) s of about \(Int(total)) s"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
@@ -257,7 +254,7 @@ struct SpeedTestView: View {
                             Button {
                                 speed.running ? speed.cancel() : speed.start()
                             } label: {
-                                Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("再测一次", "Test Again"))
+                                Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("重新测速", "Test Again"))
                                     .frame(minWidth: 120)
                             }
                             .buttonStyle(.glassProminent)
@@ -295,7 +292,7 @@ struct SpeedTestView: View {
                     if !w.poweredOn {
                         PanelRow(showDivider: false) { Text(L("Wi-Fi 已关闭", "Wi-Fi is off")).foregroundStyle(.secondary) }
                     } else if !w.connected {
-                        PanelRow(showDivider: false) { Text(L("Wi-Fi 已打开，但没有连上网络", "Wi-Fi is on but not connected")).foregroundStyle(.secondary) }
+                        PanelRow(showDivider: false) { Text(L("Wi-Fi 已开启，但未连接网络", "Wi-Fi is on but not connected")).foregroundStyle(.secondary) }
                     } else {
                         if let ssid = w.ssid { row(L("网络", "Network"), ssid) }
                         if let s = w.signal {
@@ -323,13 +320,13 @@ struct SpeedTestView: View {
                         }
                     }
                 } else if speed.wifiLoaded {
-                    PanelRow(showDivider: false) { Text(L("这台 Mac 没有 Wi-Fi", "This Mac has no Wi-Fi")).foregroundStyle(.secondary) }
+                    PanelRow(showDivider: false) { Text(L("此 Mac 上未找到 Wi-Fi 接口", "No Wi-Fi interface was found on this Mac")).foregroundStyle(.secondary) }
                 } else {
                     PanelRow(showDivider: false) { ProgressView().controlSize(.small) }
                 }
             }
             if let r = speed.latest, r.connection != .wifi, speed.wifi?.connected == true {
-                Text(L("上面测的是\(SpeedTestModel.connectionText(r.connection))，不是 Wi-Fi", "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi"))
+                Text(L("上述测速使用\(SpeedTestModel.connectionText(r.connection))，而非 Wi-Fi", "The test above used \(SpeedTestModel.connectionText(r.connection)), not Wi-Fi"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

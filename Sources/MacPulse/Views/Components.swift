@@ -62,6 +62,7 @@ struct DiskCapacityBar: View {
     let total: UInt64
     let available: UInt64
     let reclaimable: UInt64?
+    @Environment(\.appAccent) private var accent
 
     var body: some View {
         let used = total > available ? total - available : 0
@@ -76,8 +77,8 @@ struct DiskCapacityBar: View {
                 HStack(spacing: 0) {
                     Rectangle().fill(Color.secondary.opacity(0.75)).frame(width: max(0, usedW))
                     if reclaim > 0 {
-                        Hatch().fill(Color.accentColor).frame(width: reclaimW)
-                            .background(Color.accentColor.opacity(0.45))
+                        Hatch().fill(accent).frame(width: reclaimW)
+                            .background(accent.opacity(0.45))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 7))
@@ -200,7 +201,7 @@ struct RemovalBanner: View {
                 Image(systemName: result.failures.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(result.failures.isEmpty ? Color.green : Color.orange)
                 Text(movedToTrash
-                     ? L("已把 \(result.removed.count) 项（\(Fmt.bytes(result.freedBytes))）移到废纸篓", "Moved \(result.removed.count) items (\(Fmt.bytes(result.freedBytes))) to the Trash")
+                     ? L("已将 \(result.removed.count) 项（\(Fmt.bytes(result.freedBytes))）移到废纸篓", "Moved \(result.removed.count) items (\(Fmt.bytes(result.freedBytes))) to the Trash")
                      : L("已删除 \(result.removed.count) 项，释放 \(Fmt.bytes(result.freedBytes))", "Deleted \(result.removed.count) items, freed \(Fmt.bytes(result.freedBytes))"))
                     .monospacedDigit()
                 Spacer()
@@ -214,7 +215,7 @@ struct RemovalBanner: View {
                     .foregroundStyle(.secondary)
             }
             if !result.failures.isEmpty {
-                DisclosureGroup(L("\(result.failures.count) 项没删掉", "\(result.failures.count) items couldn’t be removed")) {
+                DisclosureGroup(L("\(result.failures.count) 项无法删除", "\(result.failures.count) items could not be removed")) {
                     ForEach(result.failures, id: \.self) { f in
                         Text("\(Fmt.path(f.url)) — \(f.reason)")
                             .font(.caption)
@@ -241,7 +242,7 @@ struct FullDiskAccessBanner: View {
         HStack(spacing: 10) {
             Image(systemName: "lock.trianglebadge.exclamationmark")
                 .foregroundStyle(.orange)
-            Text(L("\(unreadableCount) 个位置读不了", "\(unreadableCount) locations couldn’t be read"))
+            Text(L("\(unreadableCount) 个位置无法读取", "\(unreadableCount) locations could not be read"))
             Spacer()
             if offersAccess {
                 Button(L("开启完全磁盘访问权限", "Turn On Full Disk Access")) {

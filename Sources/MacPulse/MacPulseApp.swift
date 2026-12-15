@@ -13,6 +13,7 @@ struct MacPulseApp: App {
             MainView()
                 .environment(model)
                 .environment(prefs)
+                .modifier(AppAccent(prefs: prefs))
                 .id(prefs.isChinese)            // 切换语言时整体重建，所有文字立即换
                 .frame(minWidth: 860, minHeight: 560)
         }
@@ -23,6 +24,7 @@ struct MacPulseApp: App {
             SettingsView()
                 .environment(model)
                 .environment(prefs)
+                .modifier(AppAccent(prefs: prefs))
                 .id(prefs.isChinese)
         }
 
@@ -30,6 +32,7 @@ struct MacPulseApp: App {
             MenuBarPanel()
                 .environment(model)
                 .environment(prefs)
+                .modifier(AppAccent(prefs: prefs, tints: false))
                 .id(prefs.isChinese)
         } label: {
             MenuBarLabel(model: model, prefs: prefs)

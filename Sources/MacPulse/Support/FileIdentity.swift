@@ -66,7 +66,7 @@ struct FileIdentity: Hashable, Sendable {
             } else if now == nil {
                 changed.append(RemovalFailure(url: url, reason: L("文件已不存在", "File not found")))
             } else {
-                changed.append(RemovalFailure(url: url, reason: L("文件在扫描后有改动，请重新扫描", "The file changed after the scan. Scan again.")))
+                changed.append(RemovalFailure(url: url, reason: L("文件在扫描后已更改，请重新扫描", "The file changed after the scan. Scan again.")))
             }
         }
         return (keep, changed)

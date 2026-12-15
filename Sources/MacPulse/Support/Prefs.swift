@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import PulseCore
@@ -21,7 +22,7 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .none: return L("只显示图标", "Icon Only")
+        case .none: return L("仅显示图标", "Icon Only")
         case .cpu: return L("CPU 占用", "CPU Usage")
         case .memory: return L("内存占用", "Memory Usage")
         }
@@ -34,7 +35,7 @@ enum RemovalChoice: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .trash: return L("移到废纸篓（可恢复）", "Move to Trash (recoverable)")
-        case .delete: return L("直接删除（无法恢复）", "Delete Immediately (can’t be undone)")
+        case .delete: return L("立即删除（无法恢复）", "Delete Immediately (cannot be undone)")
         }
     }
 }
@@ -54,6 +55,10 @@ final class Prefs {
     }
     var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: "showMenuBarExtra") } }
     var menuBarMetric: MenuBarMetric { didSet { defaults.set(menuBarMetric.rawValue, forKey: "menuBarMetric") } }
+    var accent: AccentChoice { didSet { defaults.set(accent.rawValue, forKey: "accent") } }
+    /// 用户自己取的颜色，「#RRGGBB」；没取过是空字符串。
+    var customAccentHex: String { didSet { defaults.set(customAccentHex, forKey: "customAccentHex") } }
+    var accentNSColor: NSColor { accent.nsColor(customHex: customAccentHex) }
     /// 窗口可见时的刷新间隔（秒）。窗口都关着、只剩菜单栏时自动放慢到至少 5 秒。
     var refreshInterval: Double { didSet { defaults.set(refreshInterval, forKey: "refreshInterval") } }
     var removalChoice: RemovalChoice { didSet { defaults.set(removalChoice.rawValue, forKey: "removalChoice") } }
@@ -69,6 +74,9 @@ final class Prefs {
         language = AppLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
         showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
         menuBarMetric = MenuBarMetric(rawValue: defaults.string(forKey: "menuBarMetric") ?? "") ?? .cpu
+        let hex = defaults.string(forKey: "customAccentHex") ?? ""
+        customAccentHex = AccentColor.parse(hex) == nil ? "" : hex
+        accent = AccentChoice(rawValue: defaults.string(forKey: "accent") ?? "") ?? .system
         // 只接受设置里提供的选项，别的值（手改 defaults、旧版本）一律回到默认
         let interval = defaults.double(forKey: "refreshInterval")
         refreshInterval = Self.refreshOptions.contains(interval) ? interval : 2

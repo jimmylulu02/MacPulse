@@ -65,8 +65,8 @@ func liveQuotaReaders() async throws {
     #expect(SpeedTest.parse(json: json, date: Date()) == nil)
     let code = try #require(SpeedTest.errorCode(json: json))
     #expect(code == -1202)
-    #expect(SpeedTest.failureMessage(errorCode: code) == tr("安全连接失败，可能要先在浏览器里登录这个网络", "Secure connection failed. Try signing in to the network in a browser."))
-    #expect(SpeedTest.failureMessage(errorCode: -1009) == tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now"))
+    #expect(SpeedTest.failureMessage(errorCode: code) == tr("安全连接失败，可能需要先在浏览器中登录此网络", "Secure connection failed. Try signing in to the network in a browser."))
+    #expect(SpeedTest.failureMessage(errorCode: -1009) == tr("此网络当前未连接互联网", "This network is not currently connected to the internet"))
     #expect(SpeedTest.failureMessage(errorCode: -42).contains("-42"))
 }
 

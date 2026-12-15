@@ -2,6 +2,7 @@ import SwiftUI
 import PulseCore
 
 struct MainView: View {
+    @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -51,7 +52,10 @@ struct MainView: View {
 
     private func sidebarItem(_ section: AppSection, badge: String? = nil) -> some View {
         Label(section.title, systemImage: section.symbol)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .badge(badge.map { Text($0).monospacedDigit() })
+            .listItemTint(accent)
+            .listRowBackground(SidebarHoverGlass(section: section))
             .tag(section)
     }
 
@@ -72,9 +76,38 @@ struct MainView: View {
     }
 }
 
+/// 鼠标停在左侧目录某一项上时，这一行底下出现一块圆角毛玻璃；已选中的那一项本来就有底色，不再叠。
+private struct SidebarHoverGlass: View {
+    let section: AppSection
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let shown = model.ui.sidebarHover == section && model.selection != section
+        Color.clear
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside {
+                    model.ui.sidebarHover = section
+                } else if model.ui.sidebarHover == section {
+                    model.ui.sidebarHover = nil
+                }
+            }
+            .background {
+                if shown {
+                    Color.clear
+                        .glassEffect(.regular, in: .rect(cornerRadius: 8, style: .continuous))
+                        .padding(.horizontal, 10)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: shown)
+    }
+}
+
 // MARK: - 概览
 
 struct OverviewView: View {
+    @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -137,7 +170,7 @@ struct OverviewView: View {
 
     private func machineLine(_ info: SystemInfo) -> String {
         var parts = [info.chip, L("\(Fmt.memory(info.physicalMemory)) 内存", "\(Fmt.memory(info.physicalMemory)) memory"), info.osVersion]
-        if let up = model.snapshot?.uptime { parts.append(L("已开机 \(Fmt.uptime(up))", "up \(Fmt.uptime(up))")) }
+        if let up = model.snapshot?.uptime { parts.append(L("已开机 \(Fmt.uptime(up))", "uptime \(Fmt.uptime(up))")) }
         return parts.joined(separator: " · ")
     }
 
@@ -171,10 +204,10 @@ struct OverviewView: View {
                 HStack(spacing: 22) {
                     legend(color: Color.secondary.opacity(0.75), title: L("已用", "Used"), value: Fmt.bytes(d.used - min(d.used, reclaim ?? 0)))
                     if let reclaim {
-                        legend(color: .accentColor, title: L("可回收", "Reclaimable"), value: Fmt.bytes(reclaim))
+                        legend(color: accent, title: L("可回收", "Reclaimable"), value: Fmt.bytes(reclaim))
                     } else {
                         HStack(spacing: 6) {
-                            Circle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.2, dash: [2, 2]))
+                            Circle().strokeBorder(accent, style: StrokeStyle(lineWidth: 1.2, dash: [2, 2]))
                                 .frame(width: 9, height: 9)
                             Text(L("可回收：扫描后显示", "Reclaimable: shown after a scan"))
                                 .foregroundStyle(.secondary)
@@ -198,7 +231,7 @@ struct OverviewView: View {
     // 体征
     private var vitalsSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            SectionTitle(title: L("体征", "Vitals"),
+            SectionTitle(title: L("系统状态", "System Status"),
                          trailing: L("每 \(Int(model.prefs.refreshInterval)) 秒更新", "Updates every \(Int(model.prefs.refreshInterval))s"))
             GroupPanel {
                 if let s = model.snapshot {
@@ -258,7 +291,7 @@ struct OverviewView: View {
                 let junkSize = model.junk.result?.totalSize ?? 0
                 PanelRow {
                     Image(systemName: "trash").frame(width: 20).foregroundStyle(.secondary)
-                    Text(L("可清理的垃圾文件", "Junk you can clean"))
+                    Text(L("可清理的垃圾文件", "Junk files to clean"))
                     Spacer()
                     Text(Fmt.bytes(junkSize)).fontWeight(.semibold).monospacedDigit()
                     Button(L("查看并清理", "Review and Clean")) { model.selection = .junk }
@@ -307,7 +340,7 @@ struct OverviewView: View {
             case .some(false):
                 Label(L("关闭", "Off"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
             case .none:
-                Text(model.securityLoading ? L("检查中…", "Checking…") : L("未知", "Unknown")).foregroundStyle(.secondary)
+                Text(model.securityLoading ? L("正在检查…", "Checking…") : L("未知", "Unknown")).foregroundStyle(.secondary)
             }
         }
     }
@@ -320,7 +353,7 @@ struct OverviewView: View {
                 let issues = model.issues
                 if issues.isEmpty {
                     PanelRow(showDivider: false) {
-                        Label(L("暂时没有需要处理的事", "Nothing needs your attention"), systemImage: Tone.ok.symbol)
+                        Label(L("暂无需要处理的事项", "No items need attention"), systemImage: Tone.ok.symbol)
                             .foregroundStyle(.secondary)
                     }
                 } else {
@@ -332,7 +365,7 @@ struct OverviewView: View {
                             Text(issue.title).lineLimit(2)
                             Spacer(minLength: 8)
                             Button(issue.actionTitle) { model.open(issue) }
-                                .buttonStyle(.link)
+                                .buttonStyle(AccentLinkStyle())
                         }
                     }
                 }

@@ -43,7 +43,7 @@ struct UninstallerView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { apps.pending = nil }
         } message: {
-            Text(L("未保存的内容可能会丢失。", "Unsaved work may be lost."))
+            Text(L("未保存的内容可能会丢失。", "Unsaved changes may be lost."))
         }
     }
 
@@ -93,13 +93,13 @@ struct UninstallerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    SectionTitle(title: L("会一起移到废纸篓", "Will Move to the Trash"),
+                    SectionTitle(title: L("将一并移到废纸篓", "Will Be Moved to the Trash"),
                                  trailing: L("共 \(Fmt.bytes(apps.removalSize))", "\(Fmt.bytes(apps.removalSize)) total"))
                     GroupPanel {
                         PanelRow(showDivider: !apps.leftovers.isEmpty || apps.loadingLeftovers) {
                             Toggle(isOn: .constant(true)) { EmptyView() }.toggleStyle(.checkbox).labelsHidden().disabled(true)
                             FileIcon(url: app.url, size: 16)
-                            Text(L("应用本体", "Application"))
+                            Text(L("应用", "Application"))
                             Spacer()
                             Text(Fmt.bytes(app.size)).monospacedDigit().foregroundStyle(.secondary)
                         }
@@ -118,10 +118,10 @@ struct UninstallerView: View {
                                     HStack(spacing: 6) {
                                         Text(item.kind)
                                         if item.matchedByName {
-                                            Text(L("按名称匹配，请确认", "Matched by name — check it"))
+                                            Text(L("按名称匹配，请确认", "Matched by name. Verify this item."))
                                                 .font(.caption).foregroundStyle(.orange)
                                         } else if !UninstallerModel.isExclusive(item, to: app) {
-                                            Text(L("可能是相关组件，请确认", "Possibly a related component — check it"))
+                                            Text(L("可能是相关组件，请确认", "Possibly a related component. Verify this item."))
                                                 .font(.caption).foregroundStyle(.orange)
                                         }
                                     }
@@ -147,12 +147,12 @@ struct UninstallerView: View {
                         .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
                     }
                     if apps.sharedIdentifierWarning && !apps.leftovers.isEmpty {
-                        Label(L("另一份「\(app.name)」可能也在用资源库里的这些数据", "Another copy of “\(app.name)” may use this Library data too"),
+                        Label(L("「\(app.name)」的另一副本可能也在使用资源库中的这些数据", "Another copy of “\(app.name)” may also use this Library data"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }
                     if let name = apps.quitFailedAppName {
-                        Label(L("「\(name)」没有退出，所以没有卸载", "“\(name)” didn’t quit, so it wasn’t uninstalled"),
+                        Label(L("「\(name)」未退出，因此未卸载", "“\(name)” did not quit, so it was not uninstalled"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }
@@ -189,7 +189,7 @@ struct LaunchItemsView: View {
                     }
                     Section {
                         Button(L("打开「登录项与扩展」", "Open Login Items & Extensions")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
-                            .buttonStyle(.link)
+                            .buttonStyle(AccentLinkStyle())
                             .listRowSeparator(.hidden)
                     }
                     ForEach([LaunchItemScope.userAgent, .globalAgent, .globalDaemon], id: \.self) { scope in
@@ -226,13 +226,13 @@ struct LaunchItemsView: View {
     private var removeTitle: String {
         guard let item = pendingRemove else { return "" }
         let name = launch.owner(of: item).name
-        return L("移除「\(name)」的这个启动项？", "Remove this startup item of “\(name)”?")
+        return L("移除「\(name)」的此启动项？", "Remove this startup item of “\(name)”?")
     }
 
     private var removeMessage: String {
         guard let item = pendingRemove else { return "" }
-        return L("配置文件会移到废纸篓，放回并重新登录即可恢复。\n\(item.plistURL.path)",
-                 "Its file moves to the Trash. Put it back and log in again to undo.\n\(item.plistURL.path)")
+        return L("配置文件将移到废纸篓，放回原处并重新登录即可恢复。\n\(item.plistURL.path)",
+                 "The file will move to the Trash. Put it back and log in again to undo.\n\(item.plistURL.path)")
     }
 
     private func row(_ item: LaunchItem) -> some View {
@@ -250,7 +250,7 @@ struct LaunchItemsView: View {
                 }
                 // 有风险或没能核实属于哪个应用时，写出它实际运行的程序
                 if LaunchItemOwnerResolver.showsProgramPath(item, owner: owner) {
-                    Text(item.programPath ?? L("（没有写明程序）", "(no program specified)"))
+                    Text(item.programPath ?? L("（未指定程序）", "(no program specified)"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 HStack(spacing: 8) {
@@ -283,7 +283,7 @@ struct LaunchItemsView: View {
                 .accessibilityLabel(L("\(owner.fullName) 的操作", "Actions for \(owner.fullName)"))
         }
         .padding(.vertical, 3)
-        .help("\(item.label)\n\(item.programPath ?? L("（没有写明程序）", "(no program specified)"))\n\(item.plistURL.path)")
+        .help("\(item.label)\n\(item.programPath ?? L("（未指定程序）", "(no program specified)"))\n\(item.plistURL.path)")
     }
 
     /// 应用图标；没有应用时用符号。有风险时右下角加一个橙色提示。
@@ -340,9 +340,9 @@ struct SecurityView: View {
             VStack(alignment: .leading, spacing: 18) {
                 GroupPanel {
                     item(L("系统完整性保护（SIP）", "System Integrity Protection"),
-                         L("防止系统文件被改动", "Protects system files from changes"),
+                         L("防止系统文件被更改", "Protects system files from changes"),
                          model.security?.sipEnabled, url: nil,
-                         offHint: L("只能在恢复模式里开启", "Can only be turned on in Recovery"))
+                         offHint: L("只能在恢复模式中开启", "Can only be turned on in Recovery"))
                     item("Gatekeeper",
                          L("阻止来源不明的应用", "Blocks apps from unidentified developers"),
                          model.security?.gatekeeperEnabled, url: SystemSettings.privacy)
@@ -350,10 +350,10 @@ struct SecurityView: View {
                          L("加密整个磁盘", "Encrypts your disk"),
                          model.security?.fileVaultOn, url: SystemSettings.fileVault)
                     item(L("防火墙", "Firewall"),
-                         L("阻止未经允许的传入连接", "Blocks unwanted incoming connections"),
+                         L("阻止未经允许的传入连接", "Blocks unauthorized incoming connections"),
                          model.security?.firewallEnabled, url: SystemSettings.firewall)
                     item(L("完全磁盘访问权限（MacPulse）", "Full Disk Access (MacPulse)"),
-                         L("扫描废纸篓等受保护的位置时需要", "Needed to scan the Trash and other protected places"),
+                         L("扫描废纸篓等受保护的位置时需要", "Required to scan the Trash and other protected locations"),
                          model.security?.fullDiskAccess, url: SystemSettings.fullDiskAccess, last: true)
                 }
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }
@@ -369,9 +369,9 @@ struct SecurityView: View {
                                     Text(component).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer()
-                                Button(L("查看", "Review")) { model.selection = .launchItems }.buttonStyle(.link)
+                                Button(L("查看", "Review")) { model.selection = .launchItems }.buttonStyle(AccentLinkStyle())
                             }
-                            .help("\(i.label)\n\(i.programPath ?? L("（没有写明程序）", "(no program specified)"))\n\(i.plistURL.path)")
+                            .help("\(i.label)\n\(i.programPath ?? L("（未指定程序）", "(no program specified)"))\n\(i.plistURL.path)")
                         }
                     }
                 }
@@ -404,10 +404,10 @@ struct SecurityView: View {
                 switch on {
                 case .some(true): Label(L("开启", "On"), systemImage: Tone.ok.symbol).foregroundStyle(Tone.ok.color)
                 case .some(false): Label(L("关闭", "Off"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
-                case .none: Text(model.securityLoading ? L("检查中…", "Checking…") : L("无法读取", "Unavailable")).foregroundStyle(.secondary)
+                case .none: Text(model.securityLoading ? L("正在检查…", "Checking…") : L("无法读取", "Unavailable")).foregroundStyle(.secondary)
                 }
                 if on == false, let url {
-                    Button(L("打开设置", "Open Settings")) { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                    Button(L("打开设置", "Open Settings")) { NSWorkspace.shared.open(url) }.buttonStyle(AccentLinkStyle())
                 }
                 if on == false, let offHint {
                     Text(offHint).font(.callout).foregroundStyle(.secondary)
@@ -451,7 +451,7 @@ struct MaintenanceView: View {
                     HStack(spacing: 6) {
                         Text(task.title)
                         if task.requiresAdmin {
-                            Label(L("需要管理员密码", "Needs administrator password"), systemImage: "lock")
+                            Label(L("需要管理员密码", "Administrator password required"), systemImage: "lock")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -461,15 +461,15 @@ struct MaintenanceView: View {
                             if record.outcome.cancelledByUser {
                                 Label(L("已取消", "Cancelled"), systemImage: "minus.circle").foregroundStyle(.secondary)
                             } else if record.outcome.succeeded {
-                                Label(L("完成于 \(Fmt.time(record.date))", "Done at \(Fmt.time(record.date))"), systemImage: Tone.ok.symbol).foregroundStyle(Tone.ok.color)
+                                Label(L("完成于 \(Fmt.time(record.date))", "Completed at \(Fmt.time(record.date))"), systemImage: Tone.ok.symbol).foregroundStyle(Tone.ok.color)
                             } else {
-                                Label(L("没有完成", "Didn’t finish"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
+                                Label(L("未完成", "Not completed"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
                             }
                             if !record.outcome.output.isEmpty {
                                 Button(expandedOutput.contains(task) ? L("收起输出", "Hide Output") : L("查看输出", "Show Output")) {
                                     if expandedOutput.contains(task) { expandedOutput.remove(task) } else { expandedOutput.insert(task) }
                                 }
-                                .buttonStyle(.link)
+                                .buttonStyle(AccentLinkStyle())
                             }
                         }
                         .font(.callout)

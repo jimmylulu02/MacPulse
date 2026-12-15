@@ -76,9 +76,9 @@ struct JunkView: View {
 
     private var confirmMessage: String {
         let rest = pendingSplit.toTrash
-        let base = L("这些文件会被永久删除，无法恢复。", "These files will be deleted permanently. This can’t be undone.")
+        let base = L("这些文件将被永久删除，无法恢复。", "These files will be deleted permanently. This action cannot be undone.")
         guard rest > 0 else { return base }
-        return base + L("其余 \(Fmt.bytes(rest)) 会移到废纸篓。", " The other \(Fmt.bytes(rest)) will move to the Trash.")
+        return base + L("其余 \(Fmt.bytes(rest)) 将移到废纸篓。", " The remaining \(Fmt.bytes(rest)) will be moved to the Trash.")
     }
 
     private var idle: some View {
@@ -132,7 +132,7 @@ struct JunkView: View {
                         let categories = JunkCategory.allCases.filter { !r.items(in: $0).isEmpty }
                         if categories.isEmpty {
                             PanelRow(showDivider: false) {
-                                Label(L("没有找到可清理的文件", "No junk found"), systemImage: Tone.ok.symbol).foregroundStyle(.secondary)
+                                Label(L("未找到可清理的文件", "No junk found"), systemImage: Tone.ok.symbol).foregroundStyle(.secondary)
                             }
                         }
                         ForEach(Array(categories.enumerated()), id: \.element) { index, c in

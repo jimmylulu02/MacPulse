@@ -129,12 +129,12 @@ private func readPID(_ url: URL) -> pid_t? {
     try writeScript("/usr/bin/touch '\(marker.path)'", to: agy)
 
     let result = await AIQuotaReader(home: home).gemini(now: hardeningNow)
-    #expect(result == .failure(.failed(tr("agy 的签名对不上，没有运行它", "agy isn’t signed as expected, so it wasn’t run"))))
+    #expect(result == .failure(.failed(tr("agy 的签名与预期不符，因此未运行", "The agy signature is not as expected, so it was not run"))))
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 
     try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: agy.path)
     let writable = await AIQuotaReader(home: home).gemini(now: hardeningNow)
-    #expect(writable == .failure(.failed(tr("别的用户可能改得动 agy，没有运行它", "Other users may be able to change agy, so it wasn’t run"))))
+    #expect(writable == .failure(.failed(tr("其他用户可能有权修改 agy，因此未运行", "Other users may be able to modify agy, so it was not run"))))
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 
@@ -368,7 +368,7 @@ private var fakeCredentials: ClaudeUsage.Credentials {
     #expect(ClaudeUsage.statusProblem(301) == redirect && ClaudeUsage.statusProblem(307) == redirect)
     #expect(ClaudeUsage.statusProblem(401) == ClaudeUsage.expiredMessage)
     #expect(ClaudeUsage.statusProblem(403) == ClaudeUsage.expiredMessage)
-    #expect(ClaudeUsage.statusProblem(429) == tr("查询太频繁，过一会儿再看", "Too many requests. Try again in a while."))
+    #expect(ClaudeUsage.statusProblem(429) == tr("查询过于频繁，请稍后重试", "Too many requests. Try again later."))
     #expect(ClaudeUsage.statusProblem(500)?.contains("500") == true)
     // 错误文案里不出现登录信息
     #expect(![200, 302, 401, 429, 500].compactMap(ClaudeUsage.statusProblem).contains { $0.contains("fake-test-token") })

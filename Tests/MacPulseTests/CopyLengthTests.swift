@@ -33,7 +33,7 @@ import Testing
     }
 
     @Test func theOldExplanationsWouldBeCaught() {
-        #expect(Self.problem(zh: "网站打不开时用", en: "Use when websites won’t load") == nil)
+        #expect(Self.problem(zh: "网站打不开时用", en: "Use when websites do not load") == nil)
         #expect(Self.problem(zh: "这些是开机或登录时自动在后台运行的程序。被标了风险的不一定是坏东西，但值得看一眼。", en: "Short") != nil)
         // 字数不多，但已经是两句话
         #expect(Self.problem(zh: "加密整个磁盘。别人读不到。", en: "Short") != nil)

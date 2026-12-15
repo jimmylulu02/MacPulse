@@ -13,12 +13,12 @@ struct LargeFilesView: View {
         @Bindable var large = large
         Group {
             if large.scanning {
-                ScanProgressView(title: L("正在查找大文件…", "Looking for large files…"), progress: large.progress) { large.cancel() }
+                ScanProgressView(title: L("正在查找大文件…", "Finding large files…"), progress: large.progress) { large.cancel() }
             } else if !large.scanned {
                 ContentUnavailableView {
-                    Label(L("查找占地方的大文件", "Find Large Files"), systemImage: "doc.text.magnifyingglass")
+                    Label(L("查找大文件", "Find Large Files"), systemImage: "doc.text.magnifyingglass")
                 } description: {
-                    Text(L("个人文件夹里 \(prefs.largeFileThresholdMB) MB 以上的文件，不含资源库和废纸篓", "Files over \(prefs.largeFileThresholdMB) MB in your home folder, except Library and Trash"))
+                    Text(L("个人文件夹中 \(prefs.largeFileThresholdMB) MB 以上的文件，不含资源库和废纸篓", "Files over \(prefs.largeFileThresholdMB) MB in your home folder, except Library and Trash"))
                 } actions: {
                     Button(L("开始查找", "Start")) { Task { await large.scan(thresholdMB: prefs.largeFileThresholdMB) } }
                         .controlSize(.large)
@@ -71,7 +71,7 @@ struct LargeFilesView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { large.pendingDelete = [] }
         } message: {
-            Text(L("删除后无法恢复。", "This can’t be undone."))
+            Text(L("删除后无法恢复。", "This action cannot be undone."))
         }
     }
 
@@ -91,7 +91,7 @@ struct LargeFilesView: View {
                 ForEach(FileKind.allCases, id: \.self) { k in Text(k.title).tag(FileKind?.some(k)) }
             }
             .fixedSize()
-            Toggle(L("只看一年以上没打开过的", "Not opened in over a year"), isOn: $large.onlyUnopenedForAYear)
+            Toggle(L("仅显示一年以上未打开的文件", "Not opened in over a year"), isOn: $large.onlyUnopenedForAYear)
             Spacer()
             let visible = large.visibleFiles
             Text(L("\(visible.count) 个文件 · \(Fmt.bytes(visible.reduce(UInt64(0)) { $0 + $1.size }))",
@@ -145,6 +145,7 @@ struct LargeFilesView: View {
 // MARK: - 空间透镜
 
 struct SpaceLensView: View {
+    @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     private var space: SpaceLensModel { model.space }
@@ -158,7 +159,7 @@ struct SpaceLensView: View {
         Group {
             if space.trail.isEmpty {
                 ContentUnavailableView {
-                    Label(L("看看空间都去哪了", "See What’s Using Space"), systemImage: "chart.pie")
+                    Label(L("查看磁盘空间占用情况", "View Disk Space Usage"), systemImage: "chart.pie")
                 } actions: {
                     Button(L("分析个人文件夹", "Analyze Home Folder")) { Task { await space.start() } }
                         .controlSize(.large)
@@ -240,7 +241,7 @@ struct SpaceLensView: View {
             Text(child.name).lineLimit(1).frame(minWidth: 140, maxWidth: 260, alignment: .leading)
             GeometryReader { geo in
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(Color.accentColor.opacity(canOpen ? 0.75 : 0.45))
+                    .fill(accent.opacity(canOpen ? 0.75 : 0.45))
                     .frame(width: max(2, geo.size.width * CGFloat(Double(child.size) / Double(maxSize))))
                     .frame(maxHeight: .infinity, alignment: .center)
             }

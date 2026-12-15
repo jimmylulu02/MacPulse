@@ -11,10 +11,10 @@ enum LaunchItems {
 
         var errorDescription: String? {
             switch self {
-            case .notUserAgent: return tr("只能移除当前用户的启动项", "Only this user’s launch agents can be removed")
-            case .unusualFile: return tr("这不是普通的配置文件，请在访达里处理", "This isn’t a regular property list. Handle it in Finder.")
-            case .changed: return tr("启动项文件刚被改动，请重新读取", "The item’s file just changed. Reload and try again.")
-            case .failed(let reason): return tr("移除启动项失败：", "Couldn’t remove launch agent: ") + reason
+            case .notUserAgent: return tr("只能移除当前用户的启动项", "Only the current user’s startup items can be removed")
+            case .unusualFile: return tr("此文件不是常规配置文件，请在访达中处理", "This is not a regular property list. Manage it in Finder.")
+            case .changed: return tr("启动项文件已更改，请重新读取", "The startup item file has changed. Reload and try again.")
+            case .failed(let reason): return tr("无法移除启动项：", "Could not remove startup item: ") + reason
             }
         }
     }

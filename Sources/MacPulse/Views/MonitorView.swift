@@ -4,6 +4,8 @@ import AppKit
 import PulseCore
 
 struct MonitorView: View {
+    @Environment(\.appAccent) private var accent
+    @Environment(\.accentCompanion) private var companion
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -56,7 +58,7 @@ struct MonitorView: View {
                 .help(L("进程列表的排序方式", "Sort the process list"))
             }
         }
-        .alert(L("没能结束进程", "Couldn’t End Process"),
+        .alert(L("无法结束进程", "Could Not End Process"),
                isPresented: Binding(get: { model.ui.processActionError != nil }, set: { if !$0 { model.ui.processActionError = nil } })) {
             Button(L("好", "OK"), role: .cancel) { model.ui.processActionError = nil }
         } message: {
@@ -73,7 +75,7 @@ struct MonitorView: View {
             Button(L("取消", "Cancel"), role: .cancel) { model.ui.processActionPending = nil }
         } message: {
             Text(model.ui.processActionPending?.force == true
-                 ? L("未保存的内容会丢失。", "Unsaved changes will be lost.")
+                 ? L("未保存的内容将丢失。", "Unsaved changes will be lost.")
                  : L("未保存的内容可能会丢失。", "Unsaved changes may be lost."))
         }
     }
@@ -98,9 +100,9 @@ struct MonitorView: View {
     private func percentChart(_ key: KeyPath<HistoryPoint, Double>, label: String) -> some View {
         Chart(model.history) { p in
             AreaMark(x: .value(L("时间", "Time"), p.date), y: .value(label, p[keyPath: key] * 100))
-                .foregroundStyle(Color.accentColor.opacity(0.18))
+                .foregroundStyle(accent.opacity(0.18))
             LineMark(x: .value(L("时间", "Time"), p.date), y: .value(label, p[keyPath: key] * 100))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(accent)
                 .lineStyle(StrokeStyle(lineWidth: 1.5))
         }
         .chartYScale(domain: 0...100)
@@ -118,7 +120,7 @@ struct MonitorView: View {
                     .foregroundStyle(by: .value("s", labels.1))
             }
         }
-        .chartForegroundStyleScale([labels.0: Color.accentColor, labels.1: Color.orange])
+        .chartForegroundStyleScale([labels.0: accent, labels.1: companion])
         .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) { v in AxisGridLine(); AxisValueLabel { Text(Fmt.rate(v.as(Double.self) ?? 0)) } } }
         .chartXAxis(.hidden)
         .chartLegend(position: .top, alignment: .trailing)
@@ -198,7 +200,7 @@ struct MonitorView: View {
     private var processesSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             SectionTitle(title: model.processSort == .cpu ? L("CPU 占用最高的进程", "Top Processes by CPU") : L("内存占用最高的进程", "Top Processes by Memory"),
-                         trailing: L("只列出当前用户能读取的进程", "Only processes you can inspect"))
+                         trailing: L("仅列出当前用户可读取的进程", "Only processes the current user can read"))
             GroupPanel {
                 ForEach(Array(model.processes.prefix(15).enumerated()), id: \.element.id) { index, p in
                     PanelRow(showDivider: index < min(15, model.processes.count) - 1) {
@@ -271,10 +273,10 @@ struct MonitorDetailCards {
             Row(key: L("温度状态", "Thermal"), value: s.thermal.label),
         ]
         let network = [
-            Row(key: L("网卡", "Interface"), value: [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")),
+            Row(key: L("接口", "Interface"), value: [s.network.primaryInterface, s.network.connectionType].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")),
             Row(key: L("本机 IP", "Local IP"), value: s.network.localIPv4 ?? "—"),
-            Row(key: L("开机以来收", "Received"), value: Fmt.bytes(s.network.totalReceived)),
-            Row(key: L("开机以来发", "Sent"), value: Fmt.bytes(s.network.totalSent)),
+            Row(key: L("开机后已接收", "Received Since Startup"), value: Fmt.bytes(s.network.totalReceived)),
+            Row(key: L("开机后已发送", "Sent Since Startup"), value: Fmt.bytes(s.network.totalSent)),
         ]
         if let b = s.battery {
             systemTitle = L("电池", "Battery")
@@ -284,7 +286,7 @@ struct MonitorDetailCards {
                 Row(key: L("循环次数", "Cycle Count"), value: b.cycleCount.map(String.init) ?? "—"),
                 Row(key: L("电池状况", "Condition"), value: b.condition ?? "—"),
                 Row(key: L("温度", "Temperature"), value: b.temperature.map { String(format: "%.1f °C", $0) } ?? "—"),
-                Row(key: b.isCharging ? L("充满还需", "Time to Full") : L("剩余时间", "Time Remaining"), value: b.timeRemainingMinutes.map(Fmt.minutes) ?? "—"),
+                Row(key: b.isCharging ? L("充满所需时间", "Time Until Full") : L("剩余时间", "Time Remaining"), value: b.timeRemainingMinutes.map(Fmt.minutes) ?? "—"),
             ]
             networkTitle = L("网络与系统", "Network and System")
             networkRows = network + uptimeAndThermal

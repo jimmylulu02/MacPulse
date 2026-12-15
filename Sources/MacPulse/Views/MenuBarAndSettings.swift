@@ -10,6 +10,7 @@ struct MenuBarPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 换页时，「AI 额度」「测速」两个玻璃按钮变形成子页左上角的返回按钮（同一个 glassEffectID）。
     @Namespace private var glass
@@ -92,9 +93,6 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// 面板里按钮的圆角。
-    static let buttonShape = ButtonBorderShape.roundedRectangle(radius: 12)
-
     private var statusPage: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -108,21 +106,16 @@ struct MenuBarPanel: View {
                     Label(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"),
                           systemImage: "sparkle.magnifyingglass")
                         .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion)
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(PanelButtonStyle(prominent: true))
                 .disabled(model.smartScan == .running)
                 Button {
                     go(.ai)
                 } label: {
-                    Label(L("AI 额度", "AI Quota"), systemImage: "sparkles").frame(maxWidth: .infinity)
+                    Label(L("AI 额度", "AI Quota"), systemImage: "sparkles")
                 }
-                .buttonStyle(.glass)
-                .glassEffectID(morphID(.ai), in: glass)
-                .glassEffectTransition(glassTransition)
+                .buttonStyle(PanelButtonStyle(morph: .init(id: morphID(.ai), namespace: glass, transition: glassTransition)))
             }
-            .controlSize(.large)
-            .buttonBorderShape(Self.buttonShape)
             .padding(.top, 10)
             sectionBreak
             if let s = model.snapshot {
@@ -163,11 +156,9 @@ struct MenuBarPanel: View {
             Button {
                 showMain()
             } label: {
-                Text(L("打开主窗口", "Open MacPulse")).frame(maxWidth: .infinity)
+                Text(L("打开主窗口", "Open MacPulse"))
             }
-            .buttonStyle(.glass)
-            .controlSize(.large)
-            .buttonBorderShape(Self.buttonShape)
+            .buttonStyle(PanelButtonStyle())
             .padding(.top, 12)
         }
     }
@@ -190,7 +181,7 @@ struct MenuBarPanel: View {
                 Button {
                     go(.speed)
                 } label: {
-                    Label(model.speed.running ? L("测速中…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
+                    Label(model.speed.running ? L("正在测速…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
                         .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion)
                         .font(.caption)
                 }
@@ -231,7 +222,7 @@ struct MenuBarPanel: View {
                 // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面。
                 // 第一次读数还没回来时先显示「—」占住这一行，读数到了下面的内容不会被往下推
                 let up = model.snapshot.map { Fmt.uptime($0.uptime) } ?? "—"
-                Text(L("已开机 \(up)", "Up \(up)"))
+                Text(L("已开机 \(up)", "Uptime \(up)"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     .contentTransition(.numericText())
                     .animation(PanelMotion.value(reduceMotion: reduceMotion), value: up)
@@ -241,6 +232,7 @@ struct MenuBarPanel: View {
                 Button(L("设置…", "Settings…")) {
                     NSApp.activate()
                     openSettings()
+                    dismiss()
                 }
                 Divider()
                 Button(L("退出 MacPulse", "Quit MacPulse")) { NSApp.terminate(nil) }
@@ -279,9 +271,11 @@ struct MenuBarPanel: View {
         .frame(height: 22)
     }
 
+    /// 打开主窗口并收起面板：面板的层级比普通窗口高，不收起就一直挡在主窗口上面。
     private func showMain() {
         openWindow(id: "main")
         NSApp.activate()
+        dismiss()
     }
 }
 
@@ -295,7 +289,7 @@ struct SettingsView: View {
         // 高度正好放下内容；「登录时自动打开」失败时底下多一行说明。
         // 英文的「清理方式」选项更长，会排成两行，窗口要高一些
         TabView {
-            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: model.ui.loginError == nil ? 435 : 490) }
+            Tab(L("通用", "General"), systemImage: "gearshape") { GeneralSettings().frame(height: model.ui.loginError == nil ? 560 : 615) }
             Tab(L("清理", "Cleaning"), systemImage: "trash") { CleaningSettings().frame(height: prefs.isChinese ? 270 : 315) }
         }
         .frame(width: 520)
@@ -322,6 +316,10 @@ private struct GeneralSettings: View {
             }
             Text(L("系统菜单在退出并重新打开 MacPulse 后切换", "System menus switch after you quit and reopen MacPulse"))
                 .font(.callout).foregroundStyle(.secondary)
+
+            Section(L("外观", "Appearance")) {
+                LabeledContent(L("配色", "Accent Color")) { AccentPicker(prefs: prefs) }
+            }
 
             Section(L("菜单栏", "Menu Bar")) {
                 Toggle(L("在菜单栏显示 MacPulse", "Show MacPulse in the menu bar"), isOn: $prefs.showMenuBarExtra)
@@ -362,6 +360,58 @@ private struct GeneralSettings: View {
     }
 }
 
+/// 一排色块加一个取色器，下面写着当前选的颜色名（和「系统设置 › 外观」的排法一致）。
+private struct AccentPicker: View {
+    let prefs: Prefs
+
+    private var choices: [AccentChoice] {
+        AccentChoice.swatches + (prefs.customAccentHex.isEmpty ? [] : [.custom])
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(choices) { swatch($0) }
+                ColorPicker(L("自定颜色", "Custom"), selection: Binding(
+                    get: { Color(nsColor: AccentColor.parse(prefs.customAccentHex) ?? prefs.accentNSColor) },
+                    set: { picked in
+                        guard let hex = AccentColor.hex(NSColor(picked)) else { return }
+                        prefs.customAccentHex = hex
+                        prefs.accent = .custom
+                    }), supportsOpacity: false)
+                    .labelsHidden()
+                    .help(L("自定颜色", "Custom"))
+            }
+            Text(prefs.accent.label).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func swatch(_ choice: AccentChoice) -> some View {
+        let selected = prefs.accent == choice
+        return Button {
+            prefs.accent = choice
+        } label: {
+            Circle()
+                .fill(Color(nsColor: choice.nsColor(customHex: prefs.customAccentHex)))
+                .overlay { Circle().strokeBorder(.primary.opacity(0.2), lineWidth: 1) }
+                // 跟随系统和蓝色常常是同一个颜色，用图标区分
+                .overlay {
+                    if choice == .system {
+                        Image(systemName: "circle.lefthalf.filled").resizable().foregroundStyle(.white.opacity(0.85)).padding(4)
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .padding(3)
+                .overlay { if selected { Circle().strokeBorder(.primary, lineWidth: 2) } }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(choice.label)
+        .accessibilityLabel(choice.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 private struct CleaningSettings: View {
     @Environment(Prefs.self) private var prefs
 
@@ -375,7 +425,7 @@ private struct CleaningSettings: View {
                 .pickerStyle(.radioGroup)
             }
             Section(L("大文件", "Large Files")) {
-                Picker(L("至少多大才列出", "Minimum size"), selection: $prefs.largeFileThresholdMB) {
+                Picker(L("最小文件大小", "Minimum file size"), selection: $prefs.largeFileThresholdMB) {
                     ForEach(Prefs.thresholdOptions, id: \.self) { mb in
                         Text(mb >= 1000 ? "1 GB" : "\(mb) MB").tag(mb)
                     }

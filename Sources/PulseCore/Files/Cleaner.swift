@@ -47,7 +47,7 @@ enum CleanerImplementation {
     private static func refusalReason(forEntry url: URL, home: URL, applications: URL) -> String? {
         var metadata = stat()
         guard lstat(url.path, &metadata) == 0 else {
-            return errno == ENOENT || errno == ENOTDIR ? tr("文件不存在", "File not found") : tr("无法检查文件", "Couldn’t inspect the file")
+            return errno == ENOENT || errno == ENOTDIR ? tr("文件不存在", "File not found") : tr("无法检查文件", "Could not inspect the file")
         }
 
         let path = url.pathComponents
@@ -84,7 +84,7 @@ enum CleanerImplementation {
            metadata.st_mode & S_IFMT == S_IFDIR {
             let bundleID = Bundle(url: url)?.bundleIdentifier
             if bundleID?.lowercased().hasPrefix("com.apple.") == true {
-                return tr("系统自带应用不能删除", "Apps that come with macOS can’t be removed")
+                return tr("系统自带应用不能删除", "Apps included with macOS cannot be removed")
             }
             if let bundleID, !bundleID.isEmpty { return nil }
         }
@@ -158,7 +158,7 @@ enum CleanerImplementation {
         switch (error as NSError).code {
         case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return tr("文件不存在", "File not found")
         case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: return tr("没有权限删除此文件", "No permission to remove this file")
-        default: return mode == .moveToTrash ? tr("无法将文件移入废纸篓", "Couldn’t move the file to the Trash") : tr("无法删除文件", "Couldn’t delete the file")
+        default: return mode == .moveToTrash ? tr("无法将文件移到废纸篓", "Could not move the file to the Trash") : tr("无法删除文件", "Could not delete the file")
         }
     }
 

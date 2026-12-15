@@ -296,7 +296,7 @@ public enum JunkCategory: String, CaseIterable, Sendable, Identifiable, Hashable
         case .developerCaches: return tr("包管理器和编译缓存，需要时会重建", "Package manager and build caches, recreated when needed")
         case .browserCaches: return tr("不含浏览记录、Cookie 和密码", "Excludes history, cookies and passwords")
         case .installerFiles: return tr("已下载的 .dmg、.pkg 等文件", "Downloaded .dmg, .pkg and similar files")
-        case .trash: return tr("清空后无法恢复", "Can’t be recovered after emptying")
+        case .trash: return tr("清空后无法恢复", "Cannot be recovered after emptying")
         }
     }
 }
@@ -664,11 +664,11 @@ public enum MaintenanceTask: String, CaseIterable, Sendable, Identifiable {
 
     public var detail: String {
         switch self {
-        case .flushDNS: return tr("网站打不开时用", "Use when websites won’t load")
-        case .freeMemory: return tr("内存压力一直偏高时用", "Use when memory pressure stays high")
-        case .reindexSpotlight: return tr("聚焦搜不到文件时用，需要较长时间", "Use when Spotlight can’t find files. Takes a while.")
-        case .rebuildLaunchServices: return tr("「打开方式」里有重复或已删除的应用时用", "Use when “Open With” shows duplicate or deleted apps")
-        case .verifyStartupDisk: return tr("只检查磁盘错误，不修改", "Checks for disk errors, changes nothing")
+        case .flushDNS: return tr("无法打开网站时使用", "Use when websites do not load")
+        case .freeMemory: return tr("内存压力持续偏高时使用", "Use when memory pressure remains high")
+        case .reindexSpotlight: return tr("聚焦无法找到文件时使用，需要较长时间", "Use when Spotlight cannot find files. This takes a long time.")
+        case .rebuildLaunchServices: return tr("「打开方式」中有重复或已删除的应用时使用", "Use when “Open With” shows duplicate or deleted apps")
+        case .verifyStartupDisk: return tr("仅检查磁盘错误，不进行修改", "Checks for disk errors without making changes")
         }
     }
 

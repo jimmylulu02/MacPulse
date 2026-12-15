@@ -57,9 +57,9 @@ public struct AIQuotaReader: Sendable {
         case .notFound:
             return .failure(.notInstalled)
         case .unsafePermissions:
-            return .failure(.failed(tr("别的用户可能改得动 agy，没有运行它", "Other users may be able to change agy, so it wasn’t run")))
+            return .failure(.failed(tr("其他用户可能有权修改 agy，因此未运行", "Other users may be able to modify agy, so it was not run")))
         case .badSignature:
-            return .failure(.failed(tr("agy 的签名对不上，没有运行它", "agy isn’t signed as expected, so it wasn’t run")))
+            return .failure(.failed(tr("agy 的签名与预期不符，因此未运行", "The agy signature is not as expected, so it was not run")))
         }
 
         let result = await SystemCommand(executable: executable, arguments: ["usage", "--json"])
@@ -67,7 +67,7 @@ public struct AIQuotaReader: Sendable {
         guard result.succeeded,
               let start = result.output.firstIndex(of: "{"), let end = result.output.lastIndex(of: "}"), start < end,
               let quota = Self.parseAgyUsage(json: Data(result.output[start...end].utf8), now: now) else {
-            return .failure(.failed(tr("读取 Gemini 额度失败", "Couldn’t read Gemini usage")))
+            return .failure(.failed(tr("无法读取 Gemini 额度", "Could not read Gemini usage")))
         }
         return .success(quota)
     }

@@ -9,7 +9,7 @@ public enum SpeedTest {
     public static func run(maxSeconds: Int = 15, interface: String? = nil) async -> Result<SpeedTestResult, SpeedTestError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
         if let interface, !isValidInterfaceName(interface) {
-            return .failure(.failed(tr("无法使用这个网络接口测速", "Can’t run the test on that network interface")))
+            return .failure(.failed(tr("无法使用此网络接口测速", "The speed test cannot use this network interface")))
         }
         let executable = "/usr/bin/networkQuality"
         guard FileManager.default.isExecutableFile(atPath: executable) else { return .failure(.unavailable) }
@@ -72,13 +72,13 @@ public enum SpeedTest {
     static func failureMessage(errorCode code: Int) -> String {
         switch code {
         case -1206 ... -1200:
-            return tr("安全连接失败，可能要先在浏览器里登录这个网络", "Secure connection failed. Try signing in to the network in a browser.")
+            return tr("安全连接失败，可能需要先在浏览器中登录此网络", "Secure connection failed. Try signing in to the network in a browser.")
         case -1009, -1018, -1020:
-            return tr("这个网络现在连不上互联网", "This network isn’t connected to the internet right now")
+            return tr("此网络当前未连接互联网", "This network is not currently connected to the internet")
         case -1001:
-            return tr("测速服务器没有回应，请稍后再试", "The test server didn’t respond. Try again later.")
+            return tr("测速服务器未响应，请稍后重试", "The test server did not respond. Try again later.")
         case -1003, -1004, -1005:
-            return tr("连不上苹果的测速服务器，请检查网络连接", "Couldn’t reach Apple’s test servers. Check your network connection.")
+            return tr("无法连接 Apple 测速服务器，请检查网络连接", "Could not reach Apple’s test servers. Check your network connection.")
         default:
             return tr("测速失败（代码 \(code)），请检查网络连接", "The speed test failed (code \(code)). Check your network connection.")
         }

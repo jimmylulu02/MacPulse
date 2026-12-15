@@ -236,12 +236,12 @@ struct JunkScan {
         }
         let reason: String
         if category == .trash {
-            reason = tr("读不了废纸篓，可能需要完全磁盘访问权限", "Couldn’t read the Trash (Full Disk Access may be needed)")
+            reason = tr("无法读取废纸篓，可能需要完全磁盘访问权限", "Could not read the Trash (Full Disk Access may be required)")
         } else if (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError) ||
             (posix?.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(posix?.code ?? 0)) {
-            reason = tr("没有权限读取（可能需要完全磁盘访问权限）", "No permission to read (Full Disk Access may be needed)")
+            reason = tr("没有读取权限，可能需要完全磁盘访问权限", "No permission to read (Full Disk Access may be required)")
         } else {
-            reason = tr("无法读取此路径", "Couldn’t read this location")
+            reason = tr("无法读取此位置", "Could not read this location")
         }
         issues.insert(ScanIssue(path: url.path, reason: reason))
     }

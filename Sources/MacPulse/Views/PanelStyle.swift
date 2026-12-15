@@ -36,6 +36,10 @@ enum PanelMotion {
 /// 卡片属于内容层，按 HIG 用系统标准材质，不用 Liquid Glass（玻璃只留给按钮）；
 /// 打开「降低透明度」时换成不透明的底色。
 struct PanelCard: ViewModifier {
+    /// 面板里卡片和大按钮共用的圆角。
+    static let cornerRadius: CGFloat = 16
+    static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
@@ -44,7 +48,65 @@ struct PanelCard: ViewModifier {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.regularMaterial),
-                        in: .rect(cornerRadius: 16, style: .continuous))
+                        in: Self.shape)
+    }
+}
+
+/// 面板里三个大按钮的样子：和卡片同一个圆角的玻璃。
+/// 系统的 .glass 按钮样式不理会 buttonBorderShape 给的圆角（写 12 或 16，画出来都是 8 左右），所以自己画形状。
+struct PanelButtonStyle: ButtonStyle {
+    /// 高度要大于圆角的两倍，不然两头会变成半圆，看起来和卡片的圆角不一样。
+    static let height: CGFloat = 40
+
+    var prominent = false
+    var morph: Morph? = nil
+
+    /// 换页时变形成子页返回按钮用的玻璃 ID（id 为 nil 时不变形）。
+    struct Morph {
+        let id: AppModel.PanelPage?
+        let namespace: Namespace.ID
+        let transition: GlassEffectTransition
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        PanelButtonBody(label: configuration.label, pressed: configuration.isPressed, prominent: prominent, morph: morph)
+    }
+}
+
+private struct PanelButtonBody<Label: View>: View {
+    let label: Label
+    let pressed: Bool
+    let prominent: Bool
+    let morph: PanelButtonStyle.Morph?
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        let accent = environment.appAccent
+        let enabled = environment.isEnabled
+        let glass: Glass = prominent ? .regular.tint(accent) : .regular
+        let base = label
+            .lineLimit(1)
+            .foregroundStyle(prominent ? textOnAccent(accent) : .primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: PanelButtonStyle.height)
+            .contentShape(PanelCard.shape)
+            .contentShape(.focusEffect, PanelCard.shape)
+            .glassEffect(glass.interactive(enabled), in: PanelCard.shape)
+        Group {
+            if let morph {
+                base.glassEffectID(morph.id, in: morph.namespace).glassEffectTransition(morph.transition)
+            } else {
+                base
+            }
+        }
+        .opacity(enabled ? (pressed ? 0.8 : 1) : 0.5)
+    }
+
+    /// 底色太亮（黄色、浅色）时用黑字。
+    private func textOnAccent(_ accent: Color) -> Color {
+        let c = accent.resolve(in: environment)
+        let l = 0.2126 * Double(c.linearRed) + 0.7152 * Double(c.linearGreen) + 0.0722 * Double(c.linearBlue)
+        return AccentColor.needsDarkText(luminance: l) ? .black : .white
     }
 }
 

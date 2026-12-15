@@ -138,15 +138,15 @@ final class AIQuotaModel {
     static func message(for error: AIQuotaError, provider: AIProvider) -> String {
         switch (error, provider) {
         case (.notInstalled, .claude):
-            return L("先在 Claude Code 里登录一次", "Sign in to Claude Code first")
+            return L("请先登录 Claude Code", "Sign in to Claude Code first")
         case (.notInstalled, .codex):
-            return L("这台 Mac 上没有找到 Codex", "Codex isn’t installed on this Mac")
+            return L("此 Mac 上未找到 Codex", "Codex was not found on this Mac")
         case (.notInstalled, .gemini):
-            return L("没有找到 Antigravity 命令行工具（agy）", "The Antigravity command-line tool (agy) wasn’t found")
+            return L("未找到 Antigravity 命令行工具（agy）", "The Antigravity command-line tool (agy) was not found")
         case (.noData, .codex):
-            return L("用一次 Codex 后才有数据", "Use Codex once to see your usage")
+            return L("使用 Codex 后才会显示额度数据", "Usage data appears after you use Codex")
         case (.noData, _):
-            return L("暂时没有额度数据", "No usage data yet")
+            return L("暂无额度数据", "No usage data available")
         case (.failed(let reason), _):
             return reason
         }
@@ -284,7 +284,7 @@ final class SpeedTestModel {
         case .failure(.cancelled):
             break
         case .failure(.unavailable):
-            errorMessage = L("这台 Mac 上没有系统自带的测速工具", "This Mac doesn’t have the built-in speed test tool")
+            errorMessage = L("此 Mac 上未找到系统自带的测速工具", "The built-in speed test tool was not found on this Mac")
         case .failure(.failed(let reason)):
             errorMessage = reason
         }
@@ -311,13 +311,13 @@ final class SpeedTestModel {
 
     /// 响应能力（RPM）分档：越高越好。
     static func responsivenessText(_ rpm: Double) -> (String, Tone) {
-        if rpm >= 800 { return (L("很好", "Good"), .ok) }
+        if rpm >= 800 { return (L("良好", "Good"), .ok) }
         if rpm >= 300 { return (L("一般", "Fair"), .warning) }
         return (L("较差", "Poor"), .critical)
     }
 
     /// 测一次要花的时间和流量。
-    static var costNote: String { L("约 15 秒，会用掉几百 MB 流量", "About 15 seconds, uses a few hundred MB of data") }
+    static var costNote: String { L("约需 15 秒，将使用数百 MB 流量", "Takes about 15 seconds and uses several hundred MB of data") }
 
     static func connectionText(_ kind: ConnectionKind) -> String {
         switch kind {
@@ -330,10 +330,10 @@ final class SpeedTestModel {
 
     static func signalText(_ s: WiFiSignal) -> (String, Tone) {
         switch s {
-        case .excellent: return (L("很好", "Excellent"), .ok)
-        case .good: return (L("好", "Good"), .ok)
+        case .excellent: return (L("极佳", "Excellent"), .ok)
+        case .good: return (L("良好", "Good"), .ok)
         case .fair: return (L("一般", "Fair"), .warning)
-        case .poor: return (L("差", "Poor"), .critical)
+        case .poor: return (L("较差", "Poor"), .critical)
         }
     }
 }

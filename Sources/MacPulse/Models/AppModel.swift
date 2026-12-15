@@ -83,6 +83,8 @@ enum SmartScanState: Equatable {
 @MainActor
 @Observable
 final class UIState {
+    /// 主窗口左侧目录里鼠标正停着的那一项。
+    var sidebarHover: AppSection?
     var junkExpanded: Set<JunkCategory> = []
     var junkConfirmPermanent = false
     var largeConfirmDelete = false
@@ -213,7 +215,7 @@ final class AppModel {
     private func stillSameProcess(_ p: ProcessSample) -> Bool {
         let ok = Self.isSameProcess(p)
         if !ok {
-            ui.processActionError = L("「\(p.name)」可能已经退出，列表刷新后再试", "“\(p.name)” may have quit already. Try again after the list refreshes.")
+            ui.processActionError = L("「\(p.name)」可能已退出，请在列表刷新后重试", "“\(p.name)” may have quit already. Try again after the list refreshes.")
         }
         return ok
     }
@@ -318,8 +320,8 @@ final class AppModel {
             if free < 0.15 {
                 list.append(HealthIssue(
                     id: "disk", severity: free < 0.05 ? .critical : .warning,
-                    title: L("启动磁盘只剩 \(Fmt.percent(free))", "Startup disk is \(Fmt.percent(1 - free)) full"),
-                    actionTitle: L("找可清理的文件", "Find Files to Clean"), target: .junk, settingsURL: nil))
+                    title: L("启动磁盘可用空间仅剩 \(Fmt.percent(free))", "Startup disk is \(Fmt.percent(1 - free)) full"),
+                    actionTitle: L("查找可清理的文件", "Find Files to Clean"), target: .junk, settingsURL: nil))
             }
         }
         if let m = snapshot?.memory, memoryIsStrained {
@@ -329,21 +331,21 @@ final class AppModel {
                 title: m.pressure != .normal
                     ? L("内存压力\(m.pressure.label)，交换已用 \(Fmt.memory(m.swapUsed))",
                         "Memory pressure is \(m.pressure.label.lowercased()), \(Fmt.memory(m.swapUsed)) swap used")
-                    : L("内存紧张，交换已用 \(Fmt.memory(m.swapUsed))",
-                        "Memory is tight, \(Fmt.memory(m.swapUsed)) swap used"),
-                actionTitle: L("查看占用最多的应用", "See Top Apps"), target: .monitor, settingsURL: nil))
+                    : L("可用内存不足，交换已用 \(Fmt.memory(m.swapUsed))",
+                        "Available memory is low, \(Fmt.memory(m.swapUsed)) swap used"),
+                actionTitle: L("查看占用最高的应用", "View Top Apps"), target: .monitor, settingsURL: nil))
         }
         if let b = snapshot?.battery, let h = b.health, h < 0.8 {
             list.append(HealthIssue(
                 id: "battery", severity: .warning,
-                title: L("电池最大容量降到 \(Fmt.percent(h))", "Battery capacity is down to \(Fmt.percent(h))"),
+                title: L("电池最大容量已降至 \(Fmt.percent(h))", "Maximum battery capacity has decreased to \(Fmt.percent(h))"),
                 actionTitle: L("查看电池", "View Battery"), target: .monitor, settingsURL: nil))
         }
         if let t = snapshot?.thermal, t == .serious || t == .critical {
             list.append(HealthIssue(
                 id: "thermal", severity: .critical,
-                title: L("机器过热，系统正在降频", "Your Mac is hot and being throttled"),
-                actionTitle: L("查看占用最多的应用", "See Top Apps"), target: .monitor, settingsURL: nil))
+                title: L("此 Mac 过热，系统正在降频", "This Mac is overheating and is being throttled"),
+                actionTitle: L("查看占用最高的应用", "View Top Apps"), target: .monitor, settingsURL: nil))
         }
         if let s = security {
             if s.sipEnabled == false {
@@ -376,8 +378,8 @@ final class AppModel {
         }
         if security?.fullDiskAccess == false {
             list.append(HealthIssue(id: "fda", severity: .info,
-                                    title: L("未开启完全磁盘访问权限，部分位置扫不到", "Full Disk Access is off, some places can’t be scanned"),
-                                    actionTitle: L("去开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
+                                    title: L("未开启完全磁盘访问权限，部分位置无法扫描", "Full Disk Access is off. Some locations cannot be scanned."),
+                                    actionTitle: L("开启", "Turn On"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
         let order: [HealthIssue.Severity] = [.critical, .warning, .info]
         return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
