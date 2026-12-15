@@ -126,7 +126,7 @@ struct JunkView: View {
                             .foregroundStyle(.secondary).monospacedDigit()
                     }
                     if !r.issues.isEmpty {
-                        FullDiskAccessBanner(unreadableCount: r.issues.count, accessIsOn: model.security?.fullDiskAccess == true)
+                        FullDiskAccessBanner(unreadableCount: r.issues.count, offersAccess: model.security?.fullDiskAccess == false)
                     }
                     GroupPanel {
                         let categories = JunkCategory.allCases.filter { !r.items(in: $0).isEmpty }

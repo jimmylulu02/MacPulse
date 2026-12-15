@@ -292,10 +292,10 @@ public enum JunkCategory: String, CaseIterable, Sendable, Identifiable, Hashable
         switch self {
         case .userCaches: return tr("临时文件，需要时会重新生成", "Temporary files, recreated when needed")
         case .userLogs: return tr("应用和系统的运行记录", "App and system log files")
-        case .xcodeJunk: return tr("编译产物和设备符号，需要时会重建", "Build products and device symbols, recreated when needed")
-        case .developerCaches: return tr("包管理器缓存，需要时会重新下载", "Package manager cache, downloaded again when needed")
+        case .xcodeJunk: return tr("编译产物、缓存和设备符号，需要时会重建", "Build products, caches and device symbols, recreated when needed")
+        case .developerCaches: return tr("包管理器和编译缓存，需要时会重建", "Package manager and build caches, recreated when needed")
         case .browserCaches: return tr("不含浏览记录、Cookie 和密码", "Excludes history, cookies and passwords")
-        case .installerFiles: return tr("已下载的 .dmg 和 .pkg 文件", "Downloaded .dmg and .pkg files")
+        case .installerFiles: return tr("已下载的 .dmg、.pkg 等文件", "Downloaded .dmg, .pkg and similar files")
         case .trash: return tr("清空后无法恢复", "Can’t be recovered after emptying")
         }
     }

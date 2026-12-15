@@ -234,8 +234,8 @@ struct RemovalBanner: View {
 
 struct FullDiskAccessBanner: View {
     let unreadableCount: Int
-    /// 已经开启时不再让人去开：剩下读不了的是别的原因。
-    let accessIsOn: Bool
+    /// 确定没开时才给「去开启」的按钮；已经开了还读不了的是别的原因。
+    let offersAccess: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -243,7 +243,7 @@ struct FullDiskAccessBanner: View {
                 .foregroundStyle(.orange)
             Text(L("\(unreadableCount) 个位置读不了", "\(unreadableCount) locations couldn’t be read"))
             Spacer()
-            if !accessIsOn {
+            if offersAccess {
                 Button(L("开启完全磁盘访问权限", "Turn On Full Disk Access")) {
                     NSWorkspace.shared.open(SystemSettings.fullDiskAccess)
                 }

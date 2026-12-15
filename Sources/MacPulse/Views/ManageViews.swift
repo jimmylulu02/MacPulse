@@ -147,7 +147,7 @@ struct UninstallerView: View {
                         .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
                     }
                     if apps.sharedIdentifierWarning && !apps.leftovers.isEmpty {
-                        Label(L("另一份「\(app.name)」也在用资源库里的这些数据", "Another copy of “\(app.name)” uses this Library data too"),
+                        Label(L("另一份「\(app.name)」可能也在用资源库里的这些数据", "Another copy of “\(app.name)” may use this Library data too"),
                               systemImage: Tone.warning.symbol)
                             .foregroundStyle(.orange)
                     }

@@ -46,12 +46,12 @@ import Testing
         Text(L("共 \(Fmt.bytes(items.reduce(0) { $0 + $1.size }))",
                "\(Fmt.bytes(total)) total"))
         Text(L("外\(x.map { L("里", "in") } ?? "")面", "out"))
-        Text(L(#"原样"#, #"raw"#)); Text(tr("一半", other)); func L(_ zh: String) {}; L(zh, en)
+        Text(L(#"原样"#, #"raw"#)); Text(tr("一半", other)); Text(L("拼", "x" + y)); func L(_ zh: String) {}; L(zh, en)
         """#
         let found = Self.copies(in: code, file: "x")
-        #expect(found.map(\.zh) == ["共 ", "外面", "里", "", "一半"])
-        #expect(found.map(\.en) == [" total", "out", "in", nil, nil])
-        #expect(found.map(\.line) == [1, 3, 3, 4, 4])
+        #expect(found.map(\.zh) == ["共 ", "外面", "里", "", "一半", "拼"])
+        #expect(found.map(\.en) == [" total", "out", "in", nil, nil, nil])
+        #expect(found.map(\.line) == [1, 3, 3, 4, 4, 4])
     }
 
     /// 太长或者不止一句时说明原因；合格返回 nil。
@@ -79,7 +79,12 @@ import Testing
                 let zh = plainLiteral(s, start)
                 var j = zh?.end ?? start
                 while j < s.count, s[j].isWhitespace || s[j] == "," { j += 1 }
-                let en = zh == nil ? nil : plainLiteral(s, j)
+                var en = zh == nil ? nil : plainLiteral(s, j)
+                // 英文后面必须直接收尾：再拼上别的内容就量不准了
+                if var k = en?.end {
+                    while k < s.count, s[k].isWhitespace { k += 1 }
+                    if k >= s.count || s[k] != ")" { en = nil }
+                }
                 out.append(Copy(file: file, line: line, zh: zh?.text ?? "", en: en?.text))
             }
             i += 1
