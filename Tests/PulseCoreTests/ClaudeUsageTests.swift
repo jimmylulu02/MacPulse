@@ -85,6 +85,23 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     #expect(env["USER"] == "nobody" && env["HOME"] == "/Users/nobody")
 }
 
+/// 登录之后才升级的账户：auth status 还写着 pro，账户资料里已经是 Max。这台 Mac 上真实遇到过。
+@Test func claudePlanFollowsTheAccountProfileAfterAnUpgrade() {
+    let status = #"{"loggedIn":true,"orgId":"org-1","subscriptionType":"pro","planTier":"pro"}"#
+    func plan(_ account: String) -> String? {
+        ClaudeUsage.account(in: status, profile: Data("{\"oauthAccount\":\(account)}".utf8))?.plan
+    }
+    #expect(plan(#"{"organizationUuid":"org-1","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_5x","userRateLimitTier":null}"#) == "Max 5x")
+    #expect(plan(#"{"organizationUuid":"org-1","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_20x"}"#) == "Max 20x")
+    #expect(plan(#"{"organizationUuid":"org-1","organizationType":"claude_max"}"#) == "Max")
+    #expect(plan(#"{"organizationUuid":"org-1","organizationType":"claude_team"}"#) == "Team")
+    // 别的账户的资料、不认识的类型、读不出来：用 auth status 的
+    #expect(plan(#"{"organizationUuid":"org-2","organizationType":"claude_max"}"#) == "pro")
+    #expect(plan(#"{"organizationUuid":"org-1","organizationType":"something_new"}"#) == "pro")
+    #expect(ClaudeUsage.account(in: status, profile: Data("oops".utf8))?.plan == "pro")
+    #expect(ClaudeUsage.account(in: status)?.plan == "pro")
+}
+
 /// 用签了名的替身走一遍：~/.local/bin/claude 是指向某个版本的链接。不运行真的 claude。
 @Test func claudeIsRunThroughItsVersionLinkOnlyWhenTrusted() async throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("claude-" + UUID().uuidString, isDirectory: true)
@@ -100,7 +117,8 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     func put(_ text: String, _ name: String) throws { try Data(text.utf8).write(to: home.appendingPathComponent(name)) }
     func text(_ name: String) throws -> String { try String(contentsOf: home.appendingPathComponent(name), encoding: .utf8) }
     try put("2.1.329 (Claude Code)\n", "version")
-    try put(#"{"loggedIn": true, "email": "someone@example.com", "subscriptionType": "max", "planTier": "max_20x"}"#, "auth")
+    try put(#"{"loggedIn": true, "email": "someone@example.com", "orgId": "org-1", "subscriptionType": "pro", "planTier": "pro"}"#, "auth")
+    try put(#"{"oauthAccount": {"organizationUuid": "org-1", "organizationType": "claude_max", "organizationRateLimitTier": "default_claude_max_20x"}}"#, ".claude.json")
     try put(wrapped(usageText), "answer")
     let script = """
     #!/bin/sh

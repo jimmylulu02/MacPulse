@@ -53,7 +53,8 @@ enum ClaudeUsage {
             return .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it.")))
         }
         // 没登录时它的退出码不是 0，内容照样有，所以不看退出码；读不出来就只是不显示套餐
-        let account = account(in: await run(["auth", "status", "--json"], timeout: 10).output)
+        let account = account(in: await run(["auth", "status", "--json"], timeout: 10).output,
+                              profile: try? Data(contentsOf: home.appendingPathComponent(".claude.json")))
         if account?.signedIn == false {
             return .failure(.failed(tr("Claude Code 未登录", "Claude Code is not signed in")))
         }
@@ -70,16 +71,38 @@ enum ClaudeUsage {
     }
 
     /// 只取是否登录和套餐两项，邮箱、组织等其他内容不保存。
-    static func account(in output: String) -> (signedIn: Bool, plan: String?)? {
+    /// auth status 里的套餐是登录那一刻存下的，之后升级了也不变；profile（~/.claude.json）里是
+    /// Claude Code 定期从服务器取回的账户资料，所以是同一个账户时以它为准。
+    static func account(in output: String, profile: Data? = nil) -> (signedIn: Bool, plan: String?)? {
         guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end,
               let root = (try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8))) as? [String: Any],
               let signedIn = root["loggedIn"] as? Bool else { return nil }
+        if let organization = root["orgId"] as? String, let plan = currentPlan(in: profile, organization: organization) {
+            return (signedIn, plan)
+        }
         let plan: String? = switch root["planTier"] as? String {
         case "max_5x": "Max 5x"
         case "max_20x": "Max 20x"
         default: root["subscriptionType"] as? String   // pro、max、team、enterprise
         }
         return (signedIn, plan)
+    }
+
+    /// 账户资料里的套餐。不是这个组织的资料（换过账户、还没更新）或者类型不认识，返回 nil。
+    private static func currentPlan(in profile: Data?, organization: String) -> String? {
+        guard let profile,
+              let root = (try? JSONSerialization.jsonObject(with: profile)) as? [String: Any],
+              let account = root["oauthAccount"] as? [String: Any],
+              account["organizationUuid"] as? String == organization else { return nil }
+        switch account["organizationType"] as? String {
+        case "claude_max":
+            let tier = account["userRateLimitTier"] as? String ?? account["organizationRateLimitTier"] as? String ?? ""
+            return tier.hasSuffix("max_5x") ? "Max 5x" : tier.hasSuffix("max_20x") ? "Max 20x" : "Max"
+        case "claude_pro": return "Pro"
+        case "claude_team": return "Team"
+        case "claude_enterprise": return "Enterprise"
+        default: return nil
+        }
     }
 
     /// 找第一个通过检查的 claude。~/.local/bin/claude 是指向某个版本的链接，先解析再检查，运行的就是检查过的那个文件。
