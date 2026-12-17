@@ -171,14 +171,21 @@ struct SpeedTestRoutePicker: View {
 /// 测速进行中：networkQuality 只在结束时给结果，所以按时间估算进度。
 struct SpeedTestProgress: View {
     let startedAt: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 进度每隔多久算一次。
+    static let tick: TimeInterval = 0.5
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+        TimelineView(.periodic(from: .now, by: Self.tick)) { context in
             let elapsed = Self.elapsed(since: startedAt, at: context.date)
             let total = Double(SpeedTestModel.seconds + 3)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("正在测速…", "Testing…")).font(.headline)
-                ProgressView(value: min(elapsed / total, 0.97))
+                // 每次更新匀速走完一格，进度条连续往前走，不一格一格跳
+                let progress = min(elapsed / total, 0.97)
+                ProgressView(value: progress)
+                    .animation(reduceMotion ? nil : .linear(duration: Self.tick), value: progress)
                 Text(L("已用 \(Int(elapsed)) 秒，约需 \(Int(total)) 秒", "\(Int(elapsed)) s of about \(Int(total)) s"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -198,8 +205,8 @@ struct SpeedTestNumbers: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             HStack(spacing: compact ? 16 : 32) {
-                bigNumber(L("下载", "Download"), Fmt.bitrate(result.downloadBitsPerSecond), symbol: "arrow.down.circle.fill")
-                bigNumber(L("上传", "Upload"), Fmt.bitrate(result.uploadBitsPerSecond), symbol: "arrow.up.circle.fill")
+                bigNumber(L("下载", "Download"), result.downloadBitsPerSecond, symbol: "arrow.down.circle.fill")
+                bigNumber(L("上传", "Upload"), result.uploadBitsPerSecond, symbol: "arrow.up.circle.fill")
             }
             if result.idleLatencyMilliseconds != nil || result.responsivenessRPM != nil {
                 HStack(spacing: 6) {
@@ -223,10 +230,12 @@ struct SpeedTestNumbers: View {
         }
     }
 
-    private func bigNumber(_ title: String, _ value: String, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func bigNumber(_ title: String, _ bitsPerSecond: Double, symbol: String) -> some View {
+        let value = Fmt.bitrate(bitsPerSecond)
+        return VStack(alignment: .leading, spacing: 2) {
             Label(title, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
             Text(value).font(compact ? .title2.weight(.semibold) : .largeTitle.weight(.semibold)).monospacedDigit()
+                .rollingNumber(value, value: bitsPerSecond)
         }
         .accessibilityElement(children: .combine)
     }
@@ -243,12 +252,13 @@ struct SpeedTestView: View {
             VStack(alignment: .leading, spacing: 18) {
                 GroupPanel {
                     VStack(alignment: .leading, spacing: 14) {
+                        // 开始、结束测速时进度、结果、说明淡入淡出，和面板一样
                         if speed.running {
-                            SpeedTestProgress(startedAt: speed.startedAt)
+                            SpeedTestProgress(startedAt: speed.startedAt).transition(.opacity)
                         } else if let r = speed.latest {
-                            SpeedTestNumbers(result: r)
+                            SpeedTestNumbers(result: r).transition(.opacity)
                         } else {
-                            Text(SpeedTestModel.costNote).foregroundStyle(.secondary)
+                            Text(SpeedTestModel.costNote).foregroundStyle(.secondary).transition(.opacity)
                         }
                         if let err = speed.errorMessage {
                             Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange)
@@ -258,6 +268,7 @@ struct SpeedTestView: View {
                                 speed.running ? speed.cancel() : speed.start()
                             } label: {
                                 Text(speed.running ? L("停止", "Stop") : speed.latest == nil ? L("开始测速", "Start Test") : L("重新测速", "Test Again"))
+                                    .contentTransition(.identity)
                                     .frame(minWidth: 120)
                             }
                             .buttonStyle(.glassProminent)
@@ -274,6 +285,8 @@ struct SpeedTestView: View {
                 wifiSection
                 historySection
             }
+            // 开始、结束测速，第一次有记录、清除记录时，内容平滑地换过去
+            .valueMotion([speed.running, speed.latest == nil, speed.history.isEmpty])
             .padding(20)
             .frame(maxWidth: 820, alignment: .leading)
         }
@@ -303,14 +316,18 @@ struct SpeedTestView: View {
                             PanelRow {
                                 Text(L("信号", "Signal")).foregroundStyle(.secondary)
                                 Spacer()
-                                Text(text).foregroundStyle(tone.color).fontWeight(.medium)
-                                if let rssi = w.rssi { Text("\(rssi) dBm").foregroundStyle(.secondary).monospacedDigit() }
+                                // 信号档位变了淡入淡出，dBm 读数按位滚动
+                                Text(text).foregroundStyle(tone.color).fontWeight(.medium).rollingNumber(text)
+                                if let rssi = w.rssi {
+                                    Text("\(rssi) dBm").foregroundStyle(.secondary).monospacedDigit()
+                                        .rollingNumber("\(rssi) dBm", value: Double(rssi))
+                                }
                             }
                         }
                         if let rssi = w.rssi, let noise = w.noise {
-                            row(L("噪声 / 信噪比", "Noise / SNR"), "\(noise) dBm · \(rssi - noise) dB")
+                            row(L("噪声 / 信噪比", "Noise / SNR"), "\(noise) dBm · \(rssi - noise) dB", rolls: true)
                         }
-                        if let rate = w.transmitRateMbps { row(L("连接速率", "Link Rate"), "\(Int(rate.rounded())) Mbps") }
+                        if let rate = w.transmitRateMbps { row(L("连接速率", "Link Rate"), "\(Int(rate.rounded())) Mbps", rolls: true, number: rate) }
                         if let ch = w.channel {
                             row(L("信道", "Channel"), [w.band, L("信道 \(ch)", "Channel \(ch)"), w.channelWidthMHz.map { "\($0) MHz" }]
                                 .compactMap { $0 }.joined(separator: " · "))
@@ -341,7 +358,7 @@ struct SpeedTestView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     SectionTitle(title: L("最近的测速", "Recent Tests"))
-                    Button(L("清除", "Clear")) { speed.clearHistory() }.buttonStyle(.borderless)
+                    Button(L("清除", "Clear")) { withClickMotion { speed.clearHistory() } }.buttonStyle(.borderless)
                 }
                 GroupPanel {
                     ForEach(Array(speed.history.prefix(10).enumerated()), id: \.element.id) { index, record in
@@ -353,17 +370,22 @@ struct SpeedTestView: View {
                             Text(SpeedTestModel.connectionText(ConnectionKind(rawValue: record.connection) ?? .other))
                                 .foregroundStyle(.secondary).frame(minWidth: 70, alignment: .trailing)
                         }
+                        .transition(.opacity)
                     }
                 }
+                // 新测完的一条在顶上淡入，旧的平滑往下让
+                .valueMotion(speed.history.prefix(10).map(\.id))
             }
+            .transition(.opacity)
         }
     }
 
-    private func row(_ key: String, _ value: String) -> some View {
+    /// rolls：值是会变的读数（信噪比、速率）才滚动；网络名、信道这种不滚。
+    private func row(_ key: String, _ value: String, rolls: Bool = false, number: Double? = nil) -> some View {
         PanelRow {
             Text(key).foregroundStyle(.secondary)
             Spacer()
-            Text(value).monospacedDigit()
+            Text(value).monospacedDigit().rollingNumber(rolls ? value : "", value: number)
         }
     }
 }

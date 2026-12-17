@@ -11,9 +11,11 @@ struct LargeFilesView: View {
 
     var body: some View {
         @Bindable var large = large
-        Group {
+        // 未查找 / 查找中 / 结果之间淡入淡出：只看这两个状态，不看文件列表（排序、筛选、重新查找的结果都直接换）
+        ZStack {
             if large.scanning {
                 ScanProgressView(title: L("正在查找大文件…", "Finding large files…"), progress: large.progress) { large.cancel() }
+                    .transition(.opacity)
             } else if !large.scanned {
                 ContentUnavailableView {
                     Label(L("查找大文件", "Find Large Files"), systemImage: "doc.text.magnifyingglass")
@@ -23,17 +25,28 @@ struct LargeFilesView: View {
                     Button(L("开始查找", "Start")) { Task { await large.scan(thresholdMB: prefs.largeFileThresholdMB) } }
                         .controlSize(.large)
                 }
+                .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
                     filterBar
-                    if let r = large.lastRemoval {
-                        RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { large.lastRemoval = nil }
-                            .padding(.horizontal, 16).padding(.bottom, 8)
+                    // 提示条在自己的框里从上方滑出，不从筛选栏上面滑过
+                    VStack(spacing: 0) {
+                        if let r = large.lastRemoval {
+                            RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { withClickMotion { large.lastRemoval = nil } }
+                                .padding(.horizontal, 16).padding(.bottom, 8)
+                                .transition(.banner)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .clipped()
                     table
                 }
+                // 删除结果提示条出现、关闭时从上方滑入滑出，表格跟着下移
+                .valueMotion(large.lastRemoval != nil)
+                .transition(.opacity)
             }
         }
+        .valueMotion([large.scanning, large.scanned])
         .toolbar {
             if large.scanned && !large.scanning {
                 ToolbarItem(placement: .primaryAction) {
@@ -94,9 +107,11 @@ struct LargeFilesView: View {
             Toggle(L("仅显示一年以上未打开的文件", "Not opened in over a year"), isOn: $large.onlyUnopenedForAYear)
             Spacer()
             let visible = large.visibleFiles
-            Text(L("\(visible.count) 个文件 · \(Fmt.bytes(visible.reduce(UInt64(0)) { $0 + $1.size }))",
-                   "\(visible.count) files · \(Fmt.bytes(visible.reduce(UInt64(0)) { $0 + $1.size }))"))
+            let total = visible.reduce(UInt64(0)) { $0 + $1.size }
+            let summary = L("\(visible.count) 个文件 · \(Fmt.bytes(total))", "\(visible.count) files · \(Fmt.bytes(total))")
+            Text(summary)
                 .foregroundStyle(.secondary).monospacedDigit()
+                .rollingNumber(summary, value: Double(total))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -156,7 +171,8 @@ struct SpaceLensView: View {
     }
 
     var body: some View {
-        Group {
+        // 未选文件夹 / 分析中 / 结果之间淡入淡出：只看状态，不看列表内容
+        ZStack {
             if space.trail.isEmpty {
                 ContentUnavailableView {
                     Label(L("查看磁盘空间占用情况", "View Disk Space Usage"), systemImage: "chart.pie")
@@ -165,21 +181,35 @@ struct SpaceLensView: View {
                         .controlSize(.large)
                     Button(L("选择其他文件夹…", "Choose Another Folder…")) { Task { await space.chooseFolder() } }
                 }
+                .transition(.opacity)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     breadcrumb
-                    if let r = space.lastRemoval {
-                        RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { space.lastRemoval = nil }
-                            .padding(.horizontal, 16).padding(.bottom, 8)
+                    // 提示条在自己的框里从上方滑出，不从路径栏上面滑过
+                    VStack(spacing: 0) {
+                        if let r = space.lastRemoval {
+                            RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { withClickMotion { space.lastRemoval = nil } }
+                                .padding(.horizontal, 16).padding(.bottom, 8)
+                                .transition(.banner)
+                        }
                     }
-                    if space.scanning {
-                        ScanProgressView(title: L("正在计算大小…", "Measuring…"), progress: space.progress) { space.cancel() }
-                    } else if let node = space.node {
-                        list(node)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    ZStack {
+                        if space.scanning {
+                            ScanProgressView(title: L("正在计算大小…", "Measuring…"), progress: space.progress) { space.cancel() }
+                                .transition(.opacity)
+                        } else if let node = space.node {
+                            list(node).transition(.opacity)
+                        }
                     }
                 }
+                // 删除结果提示条出现、关闭时从上方滑入滑出
+                .valueMotion(space.lastRemoval != nil)
+                .transition(.opacity)
             }
         }
+        .valueMotion([space.trail.isEmpty, space.scanning])
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await space.chooseFolder() } } label: {
@@ -227,8 +257,10 @@ struct SpaceLensView: View {
                     row(child, maxSize: maxSize)
                 }
             } header: {
-                Text(L("\(node.children.count) 项，共 \(Fmt.bytes(node.size))", "\(node.children.count) items, \(Fmt.bytes(node.size)) total"))
+                let header = L("\(node.children.count) 项，共 \(Fmt.bytes(node.size))", "\(node.children.count) items, \(Fmt.bytes(node.size)) total")
+                Text(header)
                     .monospacedDigit()
+                    .rollingNumber(header, value: Double(node.size))
             }
         }
         .listStyle(.inset)

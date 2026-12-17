@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// 面板的动效：都很短，只跟着数据变化和用户的操作走，打开面板本身不做动画（每天要开很多次）。
 /// 打开「减弱动态效果」时换页只剩淡入淡出，数字和进度条直接变。
@@ -29,6 +30,11 @@ enum PanelMotion {
     /// 数字、进度条跟着新读数变：0.4 秒减速曲线。
     static func value(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: 0.4 * slowdown)
+    }
+
+    /// 点击后的变化（展开、关掉提示条、清除记录）：0.25 秒平滑，比读数快，和访达、系统设置的手感一样。
+    static func click(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.25 * slowdown)
     }
 }
 
@@ -68,6 +74,34 @@ struct RollingNumber: ViewModifier {
         if reduceMotion { return .identity }
         guard text.contains(where: \.isNumber) else { return .opacity }
         return value.map { .numericText(value: $0) } ?? .numericText()
+    }
+}
+
+extension PanelMotion {
+    /// 系统设置里「减弱动态效果」现在是否打开（在视图之外、按钮动作里用）。
+    @MainActor static var systemReduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+}
+
+/// 后台结果回来时改状态用（删完一行、卸载完成）：和读数一样 0.4 秒减速；减弱动态效果时直接变。
+@MainActor func withReadingMotion<Result>(_ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(PanelMotion.value(reduceMotion: PanelMotion.systemReduceMotion), body)
+}
+
+/// 用户点击后改状态用：0.25 秒平滑；减弱动态效果时直接变。
+@MainActor func withClickMotion<Result>(_ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(PanelMotion.click(reduceMotion: PanelMotion.systemReduceMotion), body)
+}
+
+extension AnyTransition {
+    /// 删除完成提示条、警告这类插在内容上方的条：从上方滑入并淡入，下面的内容跟着平滑下移（像系统设置里的提示）。
+    static var banner: AnyTransition { .move(edge: .top).combined(with: .opacity) }
+
+    /// 展开、收起的内容（像访达展开文件夹）：展开时先让出空间，内容随后淡入，不和下面还在移动的行叠在一起；
+    /// 收起时内容先快速淡出，空间再合上。不做动画时（减弱动态效果、内容太多）直接出现和消失，不空等。
+    static func reveal(animated: Bool) -> AnyTransition {
+        guard animated else { return .identity }
+        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.15 * PanelMotion.slowdown).delay(0.1 * PanelMotion.slowdown)),
+                           removal: .opacity.animation(PanelMotion.exit))
     }
 }
 

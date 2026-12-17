@@ -81,6 +81,7 @@ struct MainView: View {
 struct OverviewView: View {
     @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -88,7 +89,7 @@ struct OverviewView: View {
                 header
                 diskSection
                 vitalsSection
-                if case .finished = model.smartScan { scanResultSection }
+                if case .finished = model.smartScan { scanResultSection.transition(.opacity) }
                 HStack(alignment: .top, spacing: 22) {
                     securitySection
                     suggestionSection
@@ -136,7 +137,8 @@ struct OverviewView: View {
                 }
             }
             Spacer()
-            statusLine
+            // 转圈和状态文字叠在同一个位置淡换，不并排挤一下
+            ZStack(alignment: .trailing) { statusLine }
         }
     }
 
@@ -155,12 +157,22 @@ struct OverviewView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .transition(.opacity)
         } else {
             let n = model.attentionCount
-            Label(n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "Attention needed: \(n)"),
-                  systemImage: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
-                .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
-                .fontWeight(.medium)
+            let text = n == 0 ? L("一切正常", "No issues") : L("\(n) 项需要注意", "Attention needed: \(n)")
+            Label {
+                Text(text).rollingNumber(text, value: Double(n))
+            } icon: {
+                // 正常 ↔ 需要注意时图标替换，和面板一样
+                Image(systemName: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+            }
+            .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
+            // 图标和颜色一起变（绿 ↔ 橙）
+            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n == 0)
+            .fontWeight(.medium)
+            .transition(.opacity)
         }
     }
 
@@ -271,6 +283,7 @@ struct OverviewView: View {
                     Text(L("可清理的垃圾文件", "Junk files to clean"))
                     Spacer()
                     Text(Fmt.bytes(junkSize)).fontWeight(.semibold).monospacedDigit()
+                        .rollingNumber(Fmt.bytes(junkSize), value: Double(junkSize))
                     Button(L("查看并清理", "Review and Clean")) { model.selection = .junk }
                 }
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }.count
@@ -279,6 +292,7 @@ struct OverviewView: View {
                     Text(L("需要检查的启动项", "Startup items to review"))
                     Spacer()
                     Text("\(risky)").fontWeight(.semibold).monospacedDigit()
+                        .rollingNumber("\(risky)", value: Double(risky))
                     Button(L("查看", "Review")) { model.selection = .launchItems }
                 }
                 let off = [model.security?.sipEnabled, model.security?.gatekeeperEnabled, model.security?.fileVaultOn, model.security?.firewallEnabled]
@@ -288,6 +302,7 @@ struct OverviewView: View {
                     Text(L("未开启的安全设置", "Security settings off"))
                     Spacer()
                     Text("\(off)").fontWeight(.semibold).monospacedDigit()
+                        .rollingNumber("\(off)", value: Double(off))
                     Button(L("查看", "Review")) { model.selection = .security }
                 }
             }
@@ -311,28 +326,42 @@ struct OverviewView: View {
         PanelRow(showDivider: !last) {
             Text(title)
             Spacer()
-            switch on {
-            case .some(true):
-                Label(L("开启", "On"), systemImage: Tone.ok.symbol).foregroundStyle(Tone.ok.color)
-            case .some(false):
-                Label(L("关闭", "Off"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
-            case .none:
-                Text(model.securityLoading ? L("正在检查…", "Checking…") : L("未知", "Unknown")).foregroundStyle(.secondary)
+            // 查完时「正在检查…」淡出、结果淡入；开启 ↔ 关闭时图标替换
+            securityState(on).valueMotion(on)
+        }
+    }
+
+    @ViewBuilder
+    private func securityState(_ on: Bool?) -> some View {
+        if let on {
+            let tone: Tone = on ? .ok : .warning
+            Label {
+                Text(on ? L("开启", "On") : L("关闭", "Off")).contentTransition(.opacity)
+            } icon: {
+                Image(systemName: tone.symbol)
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
             }
+            .foregroundStyle(tone.color)
+            .transition(.opacity)
+        } else {
+            Text(model.securityLoading ? L("正在检查…", "Checking…") : L("未知", "Unknown"))
+                .foregroundStyle(.secondary)
+                .transition(.opacity)
         }
     }
 
     // 建议
     private var suggestionSection: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let issues = model.issues
+        return VStack(alignment: .leading, spacing: 9) {
             SectionTitle(title: L("建议", "Suggestions"))
             GroupPanel {
-                let issues = model.issues
                 if issues.isEmpty {
                     PanelRow(showDivider: false) {
                         Label(L("暂无需要处理的事项", "No items need attention"), systemImage: Tone.ok.symbol)
                             .foregroundStyle(.secondary)
                     }
+                    .transition(.opacity)
                 } else {
                     ForEach(Array(issues.prefix(5).enumerated()), id: \.element.id) { index, issue in
                         PanelRow(showDivider: index < min(issues.count, 5) - 1) {
@@ -344,9 +373,12 @@ struct OverviewView: View {
                             Button(issue.actionTitle) { model.open(issue) }
                                 .buttonStyle(AccentLinkStyle())
                         }
+                        .transition(.opacity)
                     }
                 }
             }
+            // 显示的事项变了（多了、少了、清空）才淡入淡出；标题里的读数变了不动
+            .valueMotion(issues.prefix(5).map(\.id))
         }
         .frame(maxWidth: .infinity)
     }

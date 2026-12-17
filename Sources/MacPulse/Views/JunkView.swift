@@ -2,22 +2,29 @@ import SwiftUI
 import PulseCore
 
 struct JunkView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     private var junk: JunkModel { model.junk }
     private var ui: UIState { model.ui }
 
+    /// 看到的是哪一屏：清理中仍算结果页，开始和结束清理不整页淡入淡出。
+    private var screen: JunkModel.Phase { junk.phase == .cleaning ? .results : junk.phase }
+
     var body: some View {
-        Group {
-            switch junk.phase {
+        // 未扫描 / 扫描中 / 结果三屏之间淡入淡出（只在换屏时动，扫描进度更新不动）
+        ZStack {
+            switch screen {
             case .idle:
-                idle
+                idle.transition(.opacity)
             case .scanning:
                 ScanProgressView(title: L("正在扫描系统垃圾…", "Scanning for junk…"), progress: junk.progress) { junk.cancel() }
+                    .transition(.opacity)
             case .results, .cleaning:
-                results
+                results.transition(.opacity)
             }
         }
+        .valueMotion(screen)
         .toolbar {
             if junk.phase == .results || junk.phase == .cleaning {
                 ToolbarItem(placement: .primaryAction) {
@@ -114,33 +121,52 @@ struct JunkView: View {
     private var results: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let r = junk.lastRemoval {
-                    RemovalBanner(result: r, movedToTrash: junk.lastRemovalMovedToTrash) { junk.lastRemoval = nil }
+                // 提示条在自己的框里从上方滑出，不压到别的内容上
+                // 没有提示条时这一格高度为 0，下面用负间距抵掉，顶部不多出空白
+                VStack(spacing: 0) {
+                    if let r = junk.lastRemoval {
+                        RemovalBanner(result: r, movedToTrash: junk.lastRemovalMovedToTrash) { withClickMotion { junk.lastRemoval = nil } }
+                            .padding(.bottom, 16)
+                            .transition(.banner)
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .padding(.bottom, -16)
                 if let r = junk.result {
+                    let found = L("共找到 \(Fmt.bytes(r.totalSize))", "\(Fmt.bytes(r.totalSize)) found")
+                    let selected = L("已选 \(Fmt.bytes(junk.selectedSize))", "\(Fmt.bytes(junk.selectedSize)) selected")
                     HStack(alignment: .firstTextBaseline) {
-                        Text(L("共找到 \(Fmt.bytes(r.totalSize))", "\(Fmt.bytes(r.totalSize)) found"))
+                        Text(found)
                             .font(.title2.bold()).monospacedDigit()
+                            .rollingNumber(found, value: Double(r.totalSize))
                         Spacer()
-                        Text(L("已选 \(Fmt.bytes(junk.selectedSize))", "\(Fmt.bytes(junk.selectedSize)) selected"))
+                        Text(selected)
                             .foregroundStyle(.secondary).monospacedDigit()
+                            .rollingNumber(selected, value: Double(junk.selectedSize))
                     }
                     if !r.issues.isEmpty {
                         FullDiskAccessBanner(unreadableCount: r.issues.count, offersAccess: model.security?.fullDiskAccess == false)
                     }
+                    let categories = JunkCategory.allCases.filter { !r.items(in: $0).isEmpty }
                     GroupPanel {
-                        let categories = JunkCategory.allCases.filter { !r.items(in: $0).isEmpty }
                         if categories.isEmpty {
                             PanelRow(showDivider: false) {
                                 Label(L("未找到可清理的文件", "No junk found"), systemImage: Tone.ok.symbol).foregroundStyle(.secondary)
                             }
+                            .transition(.opacity)
                         }
                         ForEach(Array(categories.enumerated()), id: \.element) { index, c in
                             categoryBlock(c, items: r.items(in: c), last: index == categories.count - 1)
+                                .transition(.opacity)
                         }
                     }
+                    // 清理后整类删光时，这一块淡出，下面的跟着收上来
+                    .valueMotion(categories)
                 }
             }
+            // 删除结果提示条出现、关闭时从上方滑入滑出
+            .valueMotion(junk.lastRemoval != nil)
             .padding(.horizontal, 26)
             .padding(.vertical, 18)
             .frame(maxWidth: 900)
@@ -148,6 +174,9 @@ struct JunkView: View {
         }
         .disabled(junk.phase == .cleaning)
     }
+
+    /// 一类里超过这么多项时展开不做动画（几百行一起排版会卡）。
+    static let animatedExpandLimit = 200
 
     private func categoryBlock(_ c: JunkCategory, items: [JunkItem], last: Bool) -> some View {
         let isOpen = ui.junkExpanded.contains(c)
@@ -161,7 +190,12 @@ struct JunkView: View {
                     .labelsHidden()
                     .accessibilityLabel(L("选择全部\(c.title)", "Select all \(c.title)"))
                 Button {
-                    if isOpen { ui.junkExpanded.remove(c) } else { ui.junkExpanded.insert(c) }
+                    // 项目太多（几百行一起排版）时直接展开，不做动画
+                    if items.count > Self.animatedExpandLimit {
+                        ui.junkExpanded.formSymmetricDifference([c])
+                    } else {
+                        withClickMotion { ui.junkExpanded.formSymmetricDifference([c]) }
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: symbol(for: c)).frame(width: 20).foregroundStyle(.secondary)
@@ -172,6 +206,7 @@ struct JunkView: View {
                         }
                         Spacer()
                         Text(Fmt.bytes(total)).fontWeight(.semibold).monospacedDigit()
+                            .rollingNumber(Fmt.bytes(total), value: Double(total))
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(isOpen ? 90 : 0))
                             .foregroundStyle(.secondary)
@@ -209,6 +244,7 @@ struct JunkView: View {
                     }
                 }
                 .padding(.bottom, 6)
+                .transition(.reveal(animated: !reduceMotion && items.count <= Self.animatedExpandLimit))
             }
             if !last { Divider() }
         }

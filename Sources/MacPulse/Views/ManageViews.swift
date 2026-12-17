@@ -6,6 +6,7 @@ import PulseCore
 
 struct UninstallerView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var apps: UninstallerModel { model.apps }
     private var confirmQuit: Bool {
         get { model.ui.uninstallConfirmQuit }
@@ -48,9 +49,10 @@ struct UninstallerView: View {
     }
 
     private var appList: some View {
-        Group {
+        ZStack {
             if apps.loading && apps.apps.isEmpty {
                 ScanProgressView(title: L("正在读取已安装的应用…", "Reading installed apps…"), progress: apps.progress)
+                    .transition(.opacity)
             } else {
                 List(apps.visibleApps, selection: Binding(get: { apps.selectedID }, set: { id in Task { await apps.select(id) } })) { app in
                     HStack(spacing: 10) {
@@ -67,103 +69,132 @@ struct UninstallerView: View {
                     .tag(app.id)
                 }
                 .listStyle(.inset)
+                .transition(.opacity)
             }
         }
+        // 读取完成时进度淡出、列表淡入
+        .valueMotion(apps.loading && apps.apps.isEmpty)
     }
 
-    @ViewBuilder
+    /// 动画曲线：减弱动态效果时为 nil。
+    private var motion: Animation? { PanelMotion.value(reduceMotion: reduceMotion) }
+
+    /// 三种警告是否显示（出现、关掉时淡入淡出；换应用清掉时直接消失）。
+    private var warningsShown: [Bool] {
+        [apps.sharedIdentifierWarning && !apps.leftovers.isEmpty, apps.quitFailedAppName != nil,
+         apps.lastRemoval.map { !$0.failures.isEmpty } ?? false]
+    }
+
+    // 三个分支放在同一个容器里，这样提示条能单独从上方滑入，而不是整块一起移动
     private var detail: some View {
-        if let r = apps.lastRemoval, apps.selectedApp == nil {
-            VStack {
-                RemovalBanner(result: r, movedToTrash: true) { apps.lastRemoval = nil }
-                Spacer()
+        ZStack(alignment: .top) {
+            if let r = apps.lastRemoval, apps.selectedApp == nil {
+                RemovalBanner(result: r, movedToTrash: true) { withClickMotion { apps.lastRemoval = nil } }
+                    .padding(20)
+                    .transition(.banner)
+            } else if let app = apps.selectedApp {
+                appDetail(app)
+                    // 换一个应用就是新的一页：总大小不从上一个应用滚过来
+                    .id(app.id)
+                    .transition(.opacity)
+            } else {
+                ContentUnavailableView(L("选择一个应用", "Select an App"), systemImage: "square.grid.2x2")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
             }
-            .padding(20)
-        } else if let app = apps.selectedApp {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack(spacing: 14) {
-                        FileIcon(url: app.url, size: 64)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(app.name).font(.title2.bold())
-                            Text([app.version.map { L("版本 \($0)", "Version \($0)") }, app.bundleIdentifier, app.isAppStore ? "App Store" : nil]
-                                .compactMap { $0 }.joined(separator: " · "))
-                                .foregroundStyle(.secondary)
-                            Text(L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used: \(Fmt.relative(app.lastUsed).lowercased())"))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    SectionTitle(title: L("将一并移到废纸篓", "Will Be Moved to the Trash"),
-                                 trailing: L("共 \(Fmt.bytes(apps.removalSize))", "\(Fmt.bytes(apps.removalSize)) total"))
-                    GroupPanel {
-                        PanelRow(showDivider: !apps.leftovers.isEmpty || apps.loadingLeftovers) {
-                            Toggle(isOn: .constant(true)) { EmptyView() }.toggleStyle(.checkbox).labelsHidden().disabled(true)
-                            FileIcon(url: app.url, size: 16)
-                            Text(L("应用", "Application"))
-                            Spacer()
-                            Text(Fmt.bytes(app.size)).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        if apps.loadingLeftovers {
-                            PanelRow(showDivider: false) { ProgressView().controlSize(.small); Text(L("正在查找相关文件…", "Finding related files…")).foregroundStyle(.secondary) }
-                        }
-                        ForEach(Array(apps.leftovers.enumerated()), id: \.element.id) { index, item in
-                            PanelRow(showDivider: index < apps.leftovers.count - 1) {
-                                Toggle(isOn: Binding(
-                                    get: { apps.leftoverSelection.contains(item.id) },
-                                    set: { if $0 { apps.leftoverSelection.insert(item.id) } else { apps.leftoverSelection.remove(item.id) } })) { EmptyView() }
-                                    .toggleStyle(.checkbox).labelsHidden()
-                                    .accessibilityLabel(item.url.lastPathComponent)
-                                FileIcon(url: item.url, size: 16)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(spacing: 6) {
-                                        Text(item.kind)
-                                        if item.matchedByName {
-                                            Text(L("按名称匹配，请确认", "Matched by name. Verify this item."))
-                                                .font(.caption).foregroundStyle(.orange)
-                                        } else if !UninstallerModel.isExclusive(item, to: app) {
-                                            Text(L("可能是相关组件，请确认", "Possibly a related component. Verify this item."))
-                                                .font(.caption).foregroundStyle(.orange)
-                                        }
-                                    }
-                                    Text(Fmt.path(item.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer()
-                                Text(Fmt.bytes(item.size)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .contextMenu { Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([item.url]) } }
-                        }
-                    }
-                    HStack {
-                        Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([app.url]) }
-                        Spacer()
-                        Button(role: .destructive) {
-                            guard let job = apps.prepareUninstall() else { return }
-                            if !apps.runningInstances(of: job.app).isEmpty { confirmQuit = true }
-                            else { Task { await apps.run(job) } }
-                        } label: {
-                            Text(apps.uninstalling ? L("正在卸载…", "Uninstalling…") : L("卸载", "Uninstall"))
-                        }
-                        .buttonStyle(.glassProminent)
-                        .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
-                    }
-                    if apps.sharedIdentifierWarning && !apps.leftovers.isEmpty {
-                        Label(L("「\(app.name)」的另一副本可能也在使用资源库中的这些数据", "Another copy of “\(app.name)” may also use this Library data"),
-                              systemImage: Tone.warning.symbol)
-                            .foregroundStyle(.orange)
-                    }
-                    if let name = apps.quitFailedAppName {
-                        Label(L("「\(name)」未退出，因此未卸载", "“\(name)” did not quit, so it was not uninstalled"),
-                              systemImage: Tone.warning.symbol)
-                            .foregroundStyle(.orange)
-                    }
-                    if let r = apps.lastRemoval, !r.failures.isEmpty {
-                        RemovalBanner(result: r) { apps.lastRemoval = nil }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func appDetail(_ app: InstalledApp) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 14) {
+                    FileIcon(url: app.url, size: 64)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.name).font(.title2.bold())
+                        Text([app.version.map { L("版本 \($0)", "Version \($0)") }, app.bundleIdentifier, app.isAppStore ? "App Store" : nil]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
+                        Text(L("上次使用：\(Fmt.relative(app.lastUsed))", "Last used: \(Fmt.relative(app.lastUsed).lowercased())"))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .padding(22)
+                SectionTitle(title: L("将一并移到废纸篓", "Will Be Moved to the Trash"),
+                             trailing: L("共 \(Fmt.bytes(apps.removalSize))", "\(Fmt.bytes(apps.removalSize)) total"),
+                             trailingValue: Double(apps.removalSize))
+                GroupPanel {
+                    PanelRow(showDivider: !apps.leftovers.isEmpty || apps.loadingLeftovers) {
+                        Toggle(isOn: .constant(true)) { EmptyView() }.toggleStyle(.checkbox).labelsHidden().disabled(true)
+                        FileIcon(url: app.url, size: 16)
+                        Text(L("应用", "Application"))
+                        Spacer()
+                        Text(Fmt.bytes(app.size)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if apps.loadingLeftovers {
+                        PanelRow(showDivider: false) { ProgressView().controlSize(.small); Text(L("正在查找相关文件…", "Finding related files…")).foregroundStyle(.secondary) }
+                    }
+                    ForEach(Array(apps.leftovers.enumerated()), id: \.element.id) { index, item in
+                        PanelRow(showDivider: index < apps.leftovers.count - 1) {
+                            Toggle(isOn: Binding(
+                                get: { apps.leftoverSelection.contains(item.id) },
+                                set: { if $0 { apps.leftoverSelection.insert(item.id) } else { apps.leftoverSelection.remove(item.id) } })) { EmptyView() }
+                                .toggleStyle(.checkbox).labelsHidden()
+                                .accessibilityLabel(item.url.lastPathComponent)
+                            FileIcon(url: item.url, size: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(item.kind)
+                                    if item.matchedByName {
+                                        Text(L("按名称匹配，请确认", "Matched by name. Verify this item."))
+                                            .font(.caption).foregroundStyle(.orange)
+                                    } else if !UninstallerModel.isExclusive(item, to: app) {
+                                        Text(L("可能是相关组件，请确认", "Possibly a related component. Verify this item."))
+                                            .font(.caption).foregroundStyle(.orange)
+                                    }
+                                }
+                                Text(Fmt.path(item.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Text(Fmt.bytes(item.size)).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .contextMenu { Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([item.url]) } }
+                    }
+                }
+                HStack {
+                    Button(L("在访达中显示", "Show in Finder")) { Finder.reveal([app.url]) }
+                    Spacer()
+                    Button(role: .destructive) {
+                        guard let job = apps.prepareUninstall() else { return }
+                        if !apps.runningInstances(of: job.app).isEmpty { confirmQuit = true }
+                        else { Task { await apps.run(job) } }
+                    } label: {
+                        Text(apps.uninstalling ? L("正在卸载…", "Uninstalling…") : L("卸载", "Uninstall"))
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(apps.loadingLeftovers || apps.uninstalling || apps.loading)
+                }
+                if apps.sharedIdentifierWarning && !apps.leftovers.isEmpty {
+                    Label(L("「\(app.name)」的另一副本可能也在使用资源库中的这些数据", "Another copy of “\(app.name)” may also use this Library data"),
+                          systemImage: Tone.warning.symbol)
+                        .foregroundStyle(.orange)
+                        .transition(.opacity)
+                }
+                if let name = apps.quitFailedAppName {
+                    Label(L("「\(name)」未退出，因此未卸载", "“\(name)” did not quit, so it was not uninstalled"),
+                          systemImage: Tone.warning.symbol)
+                        .foregroundStyle(.orange)
+                        .transition(.opacity)
+                }
+                if let r = apps.lastRemoval, !r.failures.isEmpty {
+                    RemovalBanner(result: r) { withClickMotion { apps.lastRemoval = nil } }
+                        .transition(.opacity)
+                }
             }
-        } else {
-            ContentUnavailableView(L("选择一个应用", "Select an App"), systemImage: "square.grid.2x2")
+            .padding(22)
+            // 相关文件找完时淡入；换应用（开始查找）时直接换，不做动画
+            .animation(apps.loadingLeftovers ? nil : motion, value: apps.loadingLeftovers)
+            .animation(apps.loadingLeftovers ? nil : motion, value: warningsShown)
         }
     }
 }
@@ -179,13 +210,15 @@ struct LaunchItemsView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if launch.loading && launch.items.isEmpty {
                 ProgressView(L("正在读取启动项…", "Reading startup items…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
             } else {
                 List {
                     if let err = launch.errorMessage {
                         Label(err, systemImage: Tone.warning.symbol).foregroundStyle(.orange)
+                            .transition(.opacity)
                     }
                     Section {
                         Button(L("打开「登录项与扩展」", "Open Login Items & Extensions")) { NSWorkspace.shared.open(SystemSettings.loginItems) }
@@ -202,8 +235,11 @@ struct LaunchItemsView: View {
                     }
                 }
                 .listStyle(.inset)
+                .transition(.opacity)
             }
         }
+        // 读取完成时进度淡出、列表淡入
+        .valueMotion(launch.loading && launch.items.isEmpty)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await launch.scan() } } label: { Label(L("重新读取", "Reload"), systemImage: "arrow.clockwise") }
@@ -334,6 +370,7 @@ struct LaunchItemsView: View {
 
 struct SecurityView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -356,9 +393,12 @@ struct SecurityView: View {
                          L("扫描废纸篓等受保护的位置时需要", "Required to scan the Trash and other protected locations"),
                          model.security?.fullDiskAccess, url: SystemSettings.fullDiskAccess, last: true)
                 }
+                // 「正在检查…」变成开启/关闭、开关状态变了时淡入淡出；同样的结果再读一次不动
+                .valueMotion(model.securityLoading)
+                .valueMotion(model.security)
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }
                 if !risky.isEmpty {
-                    SectionTitle(title: L("需要检查的启动项", "Startup Items to Review"), trailing: "\(risky.count)")
+                    SectionTitle(title: L("需要检查的启动项", "Startup Items to Review"), trailing: "\(risky.count)", trailingValue: Double(risky.count))
                     GroupPanel {
                         ForEach(Array(risky.prefix(5).enumerated()), id: \.element.id) { index, i in
                             let owner = model.launch.owner(of: i)
@@ -401,10 +441,16 @@ struct SecurityView: View {
             .padding(.vertical, 8)
             Spacer(minLength: 16)
             VStack(alignment: .trailing, spacing: 4) {
-                switch on {
-                case .some(true): Label(L("开启", "On"), systemImage: Tone.ok.symbol).foregroundStyle(Tone.ok.color)
-                case .some(false): Label(L("关闭", "Off"), systemImage: Tone.warning.symbol).foregroundStyle(Tone.warning.color)
-                case .none: Text(model.securityLoading ? L("正在检查…", "Checking…") : L("无法读取", "Unavailable")).foregroundStyle(.secondary)
+                if let on {
+                    // 开启 ↔ 关闭时图标替换、文字淡入淡出
+                    Label(on ? L("开启", "On") : L("关闭", "Off"), systemImage: on ? Tone.ok.symbol : Tone.warning.symbol)
+                        .foregroundStyle(on ? Tone.ok.color : Tone.warning.color)
+                        .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                        .transition(.opacity)
+                } else {
+                    Text(model.securityLoading ? L("正在检查…", "Checking…") : L("无法读取", "Unavailable")).foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
+                        .transition(.opacity)
                 }
                 if on == false, let url {
                     Button(L("打开设置", "Open Settings")) { NSWorkspace.shared.open(url) }.buttonStyle(AccentLinkStyle())
@@ -421,6 +467,7 @@ struct SecurityView: View {
 
 struct MaintenanceView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var expandedOutput: Set<MaintenanceTask> {
         get { model.ui.maintenanceExpandedOutput }
         nonmutating set { model.ui.maintenanceExpandedOutput = newValue }
@@ -467,20 +514,26 @@ struct MaintenanceView: View {
                             }
                             if !record.outcome.output.isEmpty {
                                 Button(expandedOutput.contains(task) ? L("收起输出", "Hide Output") : L("查看输出", "Show Output")) {
-                                    if expandedOutput.contains(task) { expandedOutput.remove(task) } else { expandedOutput.insert(task) }
+                                    withClickMotion { if expandedOutput.contains(task) { expandedOutput.remove(task) } else { expandedOutput.insert(task) } }
                                 }
                                 .buttonStyle(AccentLinkStyle())
                             }
                         }
                         .font(.callout)
+                        .transition(.opacity)
                     }
                 }
                 .padding(.vertical, 10)
                 Spacer()
-                if running {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button(L("运行", "Run")) { Task { await model.maintenance.run(task) } }
+                // 按钮和转圈叠在同一个位置互相淡换，宽度不跳
+                ZStack(alignment: .trailing) {
+                    if running {
+                        ProgressView().controlSize(.small)
+                            .transition(.opacity)
+                    } else {
+                        Button(L("运行", "Run")) { Task { await model.maintenance.run(task) } }
+                            .transition(.opacity)
+                    }
                 }
             }
             if let record, expandedOutput.contains(task) {
@@ -491,8 +544,11 @@ struct MaintenanceView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 6))
                     .padding(.bottom, 10)
+                    .transition(.reveal(animated: !reduceMotion))
             }
             if !last { Divider() }
         }
+        // 开始、结束运行时按钮和转圈互相淡入淡出，「完成于…」这一行同时淡入（结果和运行状态在同一刻更新）
+        .valueMotion(running)
     }
 }
