@@ -26,12 +26,13 @@ struct MonitorView: View {
                     }
                     HStack(alignment: .top, spacing: 22) {
                         chartCard(title: L("网络", "Network"),
-                                  value: "↓ \(Fmt.rate(s.network.downloadBytesPerSecond))",
+                                  value: "↓ \(Fmt.rate(s.network.downloadBytesPerSecond))", number: s.network.downloadBytesPerSecond,
                                   subtitle: "↑ \(Fmt.rate(s.network.uploadBytesPerSecond))", detail: s.network.connectionType) {
                             rateChart(\.download, \.upload, labels: (L("下载", "Down"), L("上传", "Up")))
                         }
                         chartCard(title: L("磁盘读写", "Disk Activity"),
                                   value: L("读 \(Fmt.rate(s.diskIO.readBytesPerSecond))", "Read \(Fmt.rate(s.diskIO.readBytesPerSecond))"),
+                                  number: s.diskIO.readBytesPerSecond,
                                   subtitle: L("写 \(Fmt.rate(s.diskIO.writeBytesPerSecond))", "Write \(Fmt.rate(s.diskIO.writeBytesPerSecond))")) {
                             rateChart(\.diskRead, \.diskWrite, labels: (L("读取", "Read"), L("写入", "Write")))
                         }
@@ -93,8 +94,10 @@ struct MonitorView: View {
             }
             HStack {
                 Text(subtitle).monospacedDigit().lineLimit(1).rollingNumber(subtitle)
-                Spacer()
-                if let detail { Text(detail).lineLimit(1) }
+                if let detail {
+                    Spacer(minLength: 8)
+                    Text(detail).lineLimit(1)
+                }
             }
             .foregroundStyle(.secondary)
             chart().frame(height: 120)
@@ -223,10 +226,10 @@ struct MonitorView: View {
                         Spacer()
                         Text(Fmt.cpu(p.cpuPercent)).monospacedDigit().frame(width: 70, alignment: .trailing)
                             .foregroundStyle(model.processSort == .cpu ? .primary : .secondary)
-                            .rollingNumber(Fmt.cpu(p.cpuPercent))
+                            .rollingNumber(Fmt.cpu(p.cpuPercent), value: p.cpuPercent)
                         Text(Fmt.memory(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
                             .foregroundStyle(model.processSort == .memory ? .primary : .secondary)
-                            .rollingNumber(Fmt.memory(p.memoryBytes))
+                            .rollingNumber(Fmt.memory(p.memoryBytes), value: Double(p.memoryBytes))
                         Menu {
                             if model.canQuitGracefully(p) {
                                 Button(L("退出", "Quit")) { model.quitProcess(p) }

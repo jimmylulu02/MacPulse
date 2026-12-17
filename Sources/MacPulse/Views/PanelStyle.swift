@@ -63,7 +63,7 @@ struct RollingNumber: ViewModifier {
             .animation(PanelMotion.value(reduceMotion: reduceMotion), value: text)
     }
 
-    /// 带数字的文字按位滚动；纯文字（「正常」「偏高」、接口名）只淡入淡出，不按数字滚；减弱动态效果时直接换。
+    /// 带数字的文字按位滚动；不带数字的文字（「正常」「偏高」）只淡入淡出；减弱动态效果时直接换。
     static func transition(for text: String, value: Double?, reduceMotion: Bool) -> ContentTransition {
         if reduceMotion { return .identity }
         guard text.contains(where: \.isNumber) else { return .opacity }

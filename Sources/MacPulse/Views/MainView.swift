@@ -173,7 +173,6 @@ struct OverviewView: View {
                 SectionTitle(title: L("启动磁盘", "Startup Disk"),
                              trailing: L("\(Fmt.bytes(d.total)) 中可用 \(Fmt.bytes(d.available))", "\(Fmt.bytes(d.available)) available of \(Fmt.bytes(d.total))"))
                 DiskCapacityBar(total: d.total, available: d.available, reclaimable: reclaim)
-                    .valueMotion([Fmt.bytes(d.available), reclaim.map { Fmt.bytes($0) } ?? ""])
                 HStack(spacing: 22) {
                     legend(color: Color.secondary.opacity(0.75), title: L("已用", "Used"), value: Fmt.bytes(d.used - min(d.used, reclaim ?? 0)))
                     if let reclaim {
