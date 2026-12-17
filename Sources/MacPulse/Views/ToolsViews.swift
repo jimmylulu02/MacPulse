@@ -84,11 +84,10 @@ struct AIQuotaList: View {
                 Text(w.kind == .fiveHour ? L("5 小时", "5-hour") : L("本周", "Weekly"))
                     .frame(width: 52, alignment: .leading)
                 LevelBar(value: remaining, tone: tone)
-                    .valueMotion(Fmt.percent(remaining))
                 Text(L("剩余 \(Fmt.percent(remaining))", "\(Fmt.percent(remaining)) left"))
                     .fontWeight(.semibold).monospacedDigit()
                     .frame(width: 70, alignment: .trailing)
-                    .rollingNumber(Fmt.percent(remaining))
+                    .rollingNumber(Fmt.percent(remaining), value: remaining)
             }
             if let reset = Fmt.resetText(w.resetsAt, now: now) {
                 Text(reset).font(.caption).foregroundStyle(.secondary).padding(.leading, 60)

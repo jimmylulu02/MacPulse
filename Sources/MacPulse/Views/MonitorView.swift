@@ -13,12 +13,12 @@ struct MonitorView: View {
             VStack(alignment: .leading, spacing: 24) {
                 if let s = model.snapshot {
                     HStack(alignment: .top, spacing: 22) {
-                        chartCard(title: "CPU", value: Fmt.percent(s.cpu.total),
+                        chartCard(title: "CPU", value: Fmt.percent(s.cpu.total), number: s.cpu.total,
                                   subtitle: L("用户 \(Fmt.percent(s.cpu.user)) · 系统 \(Fmt.percent(s.cpu.system))",
                                               "User \(Fmt.percent(s.cpu.user)) · System \(Fmt.percent(s.cpu.system))")) {
                             percentChart(\.cpu, label: "CPU")
                         }
-                        chartCard(title: L("内存", "Memory"), value: Fmt.percent(model.memoryFraction),
+                        chartCard(title: L("内存", "Memory"), value: Fmt.percent(model.memoryFraction), number: model.memoryFraction,
                                   subtitle: L("已用 \(Fmt.memory(s.memory.used)) / \(Fmt.memory(s.memory.total))",
                                               "\(Fmt.memory(s.memory.used)) of \(Fmt.memory(s.memory.total)) used")) {
                             percentChart(\.memory, label: L("内存", "Memory"))
@@ -27,7 +27,7 @@ struct MonitorView: View {
                     HStack(alignment: .top, spacing: 22) {
                         chartCard(title: L("网络", "Network"),
                                   value: "↓ \(Fmt.rate(s.network.downloadBytesPerSecond))",
-                                  subtitle: "↑ \(Fmt.rate(s.network.uploadBytesPerSecond))" + (s.network.connectionType.map { " · \($0)" } ?? "")) {
+                                  subtitle: "↑ \(Fmt.rate(s.network.uploadBytesPerSecond))", detail: s.network.connectionType) {
                             rateChart(\.download, \.upload, labels: (L("下载", "Down"), L("上传", "Up")))
                         }
                         chartCard(title: L("磁盘读写", "Disk Activity"),
@@ -82,14 +82,21 @@ struct MonitorView: View {
 
     // MARK: 图表
 
-    private func chartCard<C: View>(title: String, value: String, subtitle: String, @ViewBuilder chart: () -> C) -> some View {
+    /// number：大数字是百分比时传进来，数字按增减往上或往下滚。detail：靠右放的不变文字（连接类型），不跟着速率左右挪。
+    private func chartCard<C: View>(title: String, value: String, number: Double? = nil, subtitle: String, detail: String? = nil,
+                                    @ViewBuilder chart: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline)
+                Text(title).font(.headline).lineLimit(1)
                 Spacer()
-                Text(value).font(.title3.weight(.semibold)).monospacedDigit().rollingNumber(value)
+                Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).rollingNumber(value, value: number)
             }
-            Text(subtitle).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).rollingNumber(subtitle)
+            HStack {
+                Text(subtitle).monospacedDigit().lineLimit(1).rollingNumber(subtitle)
+                Spacer()
+                if let detail { Text(detail).lineLimit(1) }
+            }
+            .foregroundStyle(.secondary)
             chart().frame(height: 120)
         }
         .padding(14)
@@ -128,6 +135,11 @@ struct MonitorView: View {
 
     // MARK: 每核
 
+    /// 各核心柱子的动画按 2% 一档比较；不是有限数的读数按 0 算。
+    static func perCoreMotionKey(_ perCore: [Double]) -> [Int] {
+        perCore.map { Int((min(max($0.isFinite ? $0 : 0, 0), 1) * 50).rounded()) }
+    }
+
     private func coresSection(_ s: SystemSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             SectionTitle(title: L("每个核心", "Per Core"),
@@ -138,8 +150,8 @@ struct MonitorView: View {
             }
             .chartYScale(domain: 0...100)
             .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
-            // 每根柱子平滑地长高、变矮（按显示的整数百分比，没变就不动）
-            .valueMotion(s.cpu.perCore.map { Int(($0 * 100).rounded()) })
+            // 每根柱子平滑地长高、变矮；按 2% 一档比较，看不出来的抖动不做动画
+            .valueMotion(MonitorView.perCoreMotionKey(s.cpu.perCore))
             .frame(height: 110)
             .padding(14)
             .background(.fill.quinary, in: RoundedRectangle(cornerRadius: 10))
@@ -238,8 +250,6 @@ struct MonitorView: View {
                     }
                 }
             }
-            // 排名变化时各行滑到新位置，不是一下子跳（和面板一样）
-            .valueMotion(model.processes.prefix(15).map(\.id))
         }
     }
 

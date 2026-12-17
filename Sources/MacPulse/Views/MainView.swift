@@ -173,6 +173,7 @@ struct OverviewView: View {
                 SectionTitle(title: L("启动磁盘", "Startup Disk"),
                              trailing: L("\(Fmt.bytes(d.total)) 中可用 \(Fmt.bytes(d.available))", "\(Fmt.bytes(d.available)) available of \(Fmt.bytes(d.total))"))
                 DiskCapacityBar(total: d.total, available: d.available, reclaimable: reclaim)
+                    .valueMotion([Fmt.bytes(d.available), reclaim.map { Fmt.bytes($0) } ?? ""])
                 HStack(spacing: 22) {
                     legend(color: Color.secondary.opacity(0.75), title: L("已用", "Used"), value: Fmt.bytes(d.used - min(d.used, reclaim ?? 0)))
                     if let reclaim {
@@ -215,7 +216,7 @@ struct OverviewView: View {
                              note: L("压力\(s.memory.pressure.label) · 交换 \(Fmt.memory(s.memory.swapUsed))",
                                      "Pressure \(s.memory.pressure.label.lowercased()) · swap \(Fmt.memory(s.memory.swapUsed))"))
                     if let g = s.gpu.utilization {
-                        vitalRow("cpu.fill", "GPU", g, note: s.gpu.name ?? model.info?.chip ?? "")
+                        vitalRow("cpu.fill", "GPU", g, note: s.gpu.name ?? model.info?.chip ?? "", rollNote: false)
                     }
                     if let b = s.battery {
                         vitalRow(b.isCharging ? "battery.100percent.bolt" : "battery.75percent", L("电池", "Battery"), b.level,
@@ -245,18 +246,18 @@ struct OverviewView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func vitalRow(_ symbol: String, _ title: String, _ value: Double, tone: Tone? = nil, note: String) -> some View {
+    /// rollNote：说明里是会变的读数（负载、交换）才滚动；GPU 型号这种不变的文字不滚。
+    private func vitalRow(_ symbol: String, _ title: String, _ value: Double, tone: Tone? = nil, note: String,
+                          rollNote: Bool = true) -> some View {
         PanelRow {
             Image(systemName: symbol).frame(width: 20).foregroundStyle(.secondary)
             Text(title).frame(width: 84, alignment: .leading)
-            // 显示的百分比变了，进度条（含颜色）和数字一起平滑地变过去，和面板一样
+            // 进度条自己会平滑地变到新读数；数字按位滚动，和面板一样
             LevelBar(value: value, tone: tone)
-                .valueMotion(Fmt.percent(value))
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 48, alignment: .trailing)
-                .contentTransition(.numericText(value: value))
-                .valueMotion(Fmt.percent(value))
-            Text(note).foregroundStyle(.secondary).lineLimit(1).frame(width: 220, alignment: .leading)
-                .rollingNumber(note)
+                .rollingNumber(Fmt.percent(value), value: value)
+            Text(note).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 220, alignment: .leading)
+                .rollingNumber(rollNote ? note : "")
         }
     }
 
