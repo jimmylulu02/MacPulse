@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// 面板的动效：都很短，只跟着数据变化和用户的操作走，打开面板本身不做动画（每天要开很多次）。
 /// 打开「减弱动态效果」时换页只剩淡入淡出，数字和进度条直接变。
@@ -69,6 +70,21 @@ struct RollingNumber: ViewModifier {
         guard text.contains(where: \.isNumber) else { return .opacity }
         return value.map { .numericText(value: $0) } ?? .numericText()
     }
+}
+
+extension PanelMotion {
+    /// 系统设置里「减弱动态效果」现在是否打开（在视图之外、按钮动作里用）。
+    @MainActor static var systemReduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+}
+
+/// 按钮动作里改状态时用：和读数一样 0.4 秒减速；减弱动态效果时直接变。
+@MainActor func withReadingMotion<Result>(_ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(PanelMotion.value(reduceMotion: PanelMotion.systemReduceMotion), body)
+}
+
+extension AnyTransition {
+    /// 删除完成提示条、警告这类插在内容上方的条：从上方滑入并淡入，下面的内容跟着平滑下移（像系统设置里的提示）。
+    static var banner: AnyTransition { .move(edge: .top).combined(with: .opacity) }
 }
 
 /// 面板里的一段内容放在一张圆角毛玻璃卡片上（像控制中心的模块）。
