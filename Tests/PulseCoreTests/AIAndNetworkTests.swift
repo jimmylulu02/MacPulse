@@ -275,3 +275,42 @@ func speedTestRejectsIncompleteOrFailedOutput(output: String) {
     #expect(WiFiInfo.signal(rssi: -55, noise: -69) == .poor)
     #expect(WiFiInfo.signal(rssi: -75, noise: -115) == .fair)
 }
+
+/// 这台 Mac 上真实出现过：11 月的旧会话文件 12 月 17 日被追加了一行别的内容，修改时间最新，
+/// 里面的额度却是 11 月 24 日的；真正最新的额度在 12 月 15 日的文件里。
+@Test func codexReaderTakesTheNewestRecordNotTheNewestFile() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions/2026", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions.appendingPathComponent("11/23"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: sessions.appendingPathComponent("12/15"), withIntermediateDirectories: true)
+    let oldRecord = codexLine(usedPercent: 90).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-11-24T00:59:43.029Z")
+    try writeCodexLog([oldRecord, ordinaryCodexLine].joined(separator: "\n"),
+                      to: sessions.appendingPathComponent("11/23/rollout-old.jsonl"), modifiedAt: quotaNow)
+    let newRecord = codexLine(usedPercent: 25).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-13T20:36:48.315Z")
+    try writeCodexLog(newRecord, to: sessions.appendingPathComponent("12/15/rollout-new.jsonl"),
+                      modifiedAt: quotaNow.addingTimeInterval(-3_600))
+
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+    #expect(abs(quota.asOf.timeIntervalSince1970 - 1797194208.315) < 1e-6)
+}
+
+/// 没写时间的额度记录按文件的修改时间算，不当成「刚刚」，不会压过别的文件里更新的记录。
+@Test func codexRecordWithoutTimeCountsAsTheFileTime() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let undated = #"{"payload":{"rate_limits":{"primary":{"used_percent":90,"window_minutes":300,"resets_at":1797248046}}}}"#
+    try writeCodexLog(undated, to: sessions.appendingPathComponent("rollout-undated.jsonl"),
+                      modifiedAt: quotaNow.addingTimeInterval(-7_200))
+    let alone = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(alone.asOf == quotaNow.addingTimeInterval(-7_200))
+
+    let dated = codexLine(usedPercent: 25).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-14T05:00:00Z")
+    try writeCodexLog(dated, to: sessions.appendingPathComponent("rollout-dated.jsonl"),
+                      modifiedAt: quotaNow.addingTimeInterval(-3_600))
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}

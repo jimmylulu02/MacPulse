@@ -279,7 +279,8 @@ public struct AIQuotaReader: Sendable {
     }
 
     /// 解析 Codex 会话日志里的一行（含 "rate_limits"）。不是额度记录时返回 nil。
-    public static func parseCodexRateLimits(jsonLine: String, now: Date) -> AIQuota? {
+    /// 这一行没写时间时，记录时间按 undated 算（读文件时传文件的修改时间），没给就按 now。
+    public static func parseCodexRateLimits(jsonLine: String, now: Date, undated: Date? = nil) -> AIQuota? {
         guard let root = (try? JSONSerialization.jsonObject(with: Data(jsonLine.utf8))) as? JSONObject,
               let payload = root["payload"] as? JSONObject,
               let limits = payload["rate_limits"] as? JSONObject else { return nil }
@@ -302,7 +303,7 @@ public struct AIQuotaReader: Sendable {
         let windows = orderedWindows(parsedWindows)
         guard !windows.isEmpty else { return nil }
         return AIQuota(provider: .codex, windows: windows,
-                       asOf: isoDate(root["timestamp"]) ?? now, plan: limits["plan_type"] as? String)
+                       asOf: isoDate(root["timestamp"]) ?? undated ?? now, plan: limits["plan_type"] as? String)
     }
 
     /// 解析 `agy usage --json` 的输出，取 Gemini 模型组。
@@ -374,15 +375,21 @@ public struct AIQuotaReader: Sendable {
         // 已经按名字从新到旧走过；下面再按修改时间排
         files.sort { $0.modified > $1.modified }
 
+        // 修改时间最新的文件里不一定是最新的额度：Codex 有时会往很早以前的会话文件里追加一行别的内容，
+        // 那个文件里的额度还是当时的。所以比较每个文件最后一条额度记录本身的时间，取最新的。
+        // 记录写进文件时，文件的修改时间不会早于记录时间，所以修改时间早于已找到的记录时，后面的文件不用再看。
+        var best: AIQuota?
         for file in files.prefix(30) {
-            if let quota = try? Self.readCodexTail(from: file.url, now: now) {
-                return .success(quota)
+            if let best, file.modified < best.asOf { break }
+            if let quota = try? Self.readCodexTail(from: file.url, now: now, undated: file.modified),
+               best.map({ quota.asOf > $0.asOf }) ?? true {
+                best = quota
             }
         }
-        return .failure(.noData)
+        return best.map { .success($0) } ?? .failure(.noData)
     }
 
-    private static func readCodexTail(from url: URL, now: Date) throws -> AIQuota? {
+    private static func readCodexTail(from url: URL, now: Date, undated: Date) throws -> AIQuota? {
         guard let handle = openRegularFile(url.path) else { return nil }
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
@@ -402,7 +409,7 @@ public struct AIQuotaReader: Sendable {
             let lineStart = newline.map { data.index(after: $0) } ?? start
             if let line = String(data: data[lineStart..<end], encoding: .utf8),
                line.contains("\"rate_limits\""),
-               let quota = parseCodexRateLimits(jsonLine: line, now: now) {
+               let quota = parseCodexRateLimits(jsonLine: line, now: now, undated: undated) {
                 return quota
             }
             end = newline ?? start
