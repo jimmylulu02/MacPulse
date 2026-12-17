@@ -2,6 +2,7 @@ import SwiftUI
 import PulseCore
 
 struct JunkView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     private var junk: JunkModel { model.junk }
@@ -120,10 +121,14 @@ struct JunkView: View {
     private var results: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let r = junk.lastRemoval {
-                    RemovalBanner(result: r, movedToTrash: junk.lastRemovalMovedToTrash) { junk.lastRemoval = nil }
-                        .transition(.banner)
+                // 提示条在自己的框里从上方滑出，不压到别的内容上
+                VStack(spacing: 0) {
+                    if let r = junk.lastRemoval {
+                        RemovalBanner(result: r, movedToTrash: junk.lastRemovalMovedToTrash) { withClickMotion { junk.lastRemoval = nil } }
+                            .transition(.banner)
+                    }
                 }
+                .clipped()
                 if let r = junk.result {
                     let found = L("共找到 \(Fmt.bytes(r.totalSize))", "\(Fmt.bytes(r.totalSize)) found")
                     let selected = L("已选 \(Fmt.bytes(junk.selectedSize))", "\(Fmt.bytes(junk.selectedSize)) selected")
@@ -166,6 +171,9 @@ struct JunkView: View {
         .disabled(junk.phase == .cleaning)
     }
 
+    /// 一类里超过这么多项时展开不做动画（几百行一起排版会卡）。
+    static let animatedExpandLimit = 200
+
     private func categoryBlock(_ c: JunkCategory, items: [JunkItem], last: Bool) -> some View {
         let isOpen = ui.junkExpanded.contains(c)
         let total = items.reduce(0) { $0 + $1.size }
@@ -179,10 +187,10 @@ struct JunkView: View {
                     .accessibilityLabel(L("选择全部\(c.title)", "Select all \(c.title)"))
                 Button {
                     // 项目太多（几百行一起排版）时直接展开，不做动画
-                    if items.count > 200 {
+                    if items.count > Self.animatedExpandLimit {
                         ui.junkExpanded.formSymmetricDifference([c])
                     } else {
-                        withReadingMotion { ui.junkExpanded.formSymmetricDifference([c]) }
+                        withClickMotion { ui.junkExpanded.formSymmetricDifference([c]) }
                     }
                 } label: {
                     HStack(spacing: 10) {
@@ -232,7 +240,7 @@ struct JunkView: View {
                     }
                 }
                 .padding(.bottom, 6)
-                .transition(.reveal)
+                .transition(.reveal(animated: !reduceMotion && items.count <= Self.animatedExpandLimit))
             }
             if !last { Divider() }
         }

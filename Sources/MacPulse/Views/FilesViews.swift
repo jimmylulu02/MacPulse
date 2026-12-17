@@ -29,11 +29,15 @@ struct LargeFilesView: View {
             } else {
                 VStack(spacing: 0) {
                     filterBar
-                    if let r = large.lastRemoval {
-                        RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { large.lastRemoval = nil }
-                            .padding(.horizontal, 16).padding(.bottom, 8)
-                            .transition(.banner)
+                    // 提示条在自己的框里从上方滑出，不从筛选栏上面滑过
+                    VStack(spacing: 0) {
+                        if let r = large.lastRemoval {
+                            RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { withClickMotion { large.lastRemoval = nil } }
+                                .padding(.horizontal, 16).padding(.bottom, 8)
+                                .transition(.banner)
+                        }
                     }
+                    .clipped()
                     table
                 }
                 // 删除结果提示条出现、关闭时从上方滑入滑出，表格跟着下移
@@ -180,11 +184,15 @@ struct SpaceLensView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     breadcrumb
-                    if let r = space.lastRemoval {
-                        RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { space.lastRemoval = nil }
-                            .padding(.horizontal, 16).padding(.bottom, 8)
-                            .transition(.banner)
+                    // 提示条在自己的框里从上方滑出，不从路径栏上面滑过
+                    VStack(spacing: 0) {
+                        if let r = space.lastRemoval {
+                            RemovalBanner(result: r, movedToTrash: prefs.removalChoice == .trash) { withClickMotion { space.lastRemoval = nil } }
+                                .padding(.horizontal, 16).padding(.bottom, 8)
+                                .transition(.banner)
+                        }
                     }
+                    .clipped()
                     ZStack {
                         if space.scanning {
                             ScanProgressView(title: L("正在计算大小…", "Measuring…"), progress: space.progress) { space.cancel() }

@@ -31,6 +31,11 @@ enum PanelMotion {
     static func value(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: 0.4 * slowdown)
     }
+
+    /// 点击后的变化（展开、关掉提示条、清除记录）：0.25 秒平滑，比读数快，和访达、系统设置的手感一样。
+    static func click(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.25 * slowdown)
+    }
 }
 
 /// 主窗口和面板共用的读数动效：显示出来的值（文字）变了才动，没变不做动画，省 CPU。
@@ -77,9 +82,14 @@ extension PanelMotion {
     @MainActor static var systemReduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }
 
-/// 按钮动作里改状态时用：和读数一样 0.4 秒减速；减弱动态效果时直接变。
+/// 后台结果回来时改状态用（删完一行、卸载完成）：和读数一样 0.4 秒减速；减弱动态效果时直接变。
 @MainActor func withReadingMotion<Result>(_ body: () throws -> Result) rethrows -> Result {
     try withAnimation(PanelMotion.value(reduceMotion: PanelMotion.systemReduceMotion), body)
+}
+
+/// 用户点击后改状态用：0.25 秒平滑；减弱动态效果时直接变。
+@MainActor func withClickMotion<Result>(_ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(PanelMotion.click(reduceMotion: PanelMotion.systemReduceMotion), body)
 }
 
 extension AnyTransition {
@@ -87,10 +97,11 @@ extension AnyTransition {
     static var banner: AnyTransition { .move(edge: .top).combined(with: .opacity) }
 
     /// 展开、收起的内容（像访达展开文件夹）：展开时先让出空间，内容随后淡入，不和下面还在移动的行叠在一起；
-    /// 收起时内容先快速淡出，空间再合上。
-    static var reveal: AnyTransition {
-        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2 * PanelMotion.slowdown).delay(0.2 * PanelMotion.slowdown)),
-                    removal: .opacity.animation(PanelMotion.exit))
+    /// 收起时内容先快速淡出，空间再合上。不做动画时（减弱动态效果、内容太多）直接出现和消失，不空等。
+    static func reveal(animated: Bool) -> AnyTransition {
+        guard animated else { return .identity }
+        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.15 * PanelMotion.slowdown).delay(0.1 * PanelMotion.slowdown)),
+                           removal: .opacity.animation(PanelMotion.exit))
     }
 }
 

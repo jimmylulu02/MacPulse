@@ -22,8 +22,6 @@ struct UninstallerView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // 卸载开始、结束时一起动：被卸载的应用从列表里滑走，提示条滑入（模型在同一刻改完这些，不影响搜索和排序）
-        .valueMotion(apps.uninstalling)
         .searchable(text: $apps.search, placement: .toolbar, prompt: L("搜索应用", "Search Apps"))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -51,7 +49,7 @@ struct UninstallerView: View {
     }
 
     private var appList: some View {
-        Group {
+        ZStack {
             if apps.loading && apps.apps.isEmpty {
                 ScanProgressView(title: L("正在读取已安装的应用…", "Reading installed apps…"), progress: apps.progress)
                     .transition(.opacity)
@@ -91,11 +89,13 @@ struct UninstallerView: View {
     private var detail: some View {
         ZStack(alignment: .top) {
             if let r = apps.lastRemoval, apps.selectedApp == nil {
-                RemovalBanner(result: r, movedToTrash: true) { withReadingMotion { apps.lastRemoval = nil } }
+                RemovalBanner(result: r, movedToTrash: true) { withClickMotion { apps.lastRemoval = nil } }
                     .padding(20)
                     .transition(.banner)
             } else if let app = apps.selectedApp {
                 appDetail(app)
+                    // 换一个应用就是新的一页：总大小不从上一个应用滚过来
+                    .id(app.id)
                     .transition(.opacity)
             } else {
                 ContentUnavailableView(L("选择一个应用", "Select an App"), systemImage: "square.grid.2x2")
@@ -121,7 +121,8 @@ struct UninstallerView: View {
                     }
                 }
                 SectionTitle(title: L("将一并移到废纸篓", "Will Be Moved to the Trash"),
-                             trailing: L("共 \(Fmt.bytes(apps.removalSize))", "\(Fmt.bytes(apps.removalSize)) total"))
+                             trailing: L("共 \(Fmt.bytes(apps.removalSize))", "\(Fmt.bytes(apps.removalSize)) total"),
+                             trailingValue: Double(apps.removalSize))
                 GroupPanel {
                     PanelRow(showDivider: !apps.leftovers.isEmpty || apps.loadingLeftovers) {
                         Toggle(isOn: .constant(true)) { EmptyView() }.toggleStyle(.checkbox).labelsHidden().disabled(true)
@@ -186,7 +187,7 @@ struct UninstallerView: View {
                         .transition(.opacity)
                 }
                 if let r = apps.lastRemoval, !r.failures.isEmpty {
-                    RemovalBanner(result: r) { withReadingMotion { apps.lastRemoval = nil } }
+                    RemovalBanner(result: r) { withClickMotion { apps.lastRemoval = nil } }
                         .transition(.opacity)
                 }
             }
@@ -209,7 +210,7 @@ struct LaunchItemsView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if launch.loading && launch.items.isEmpty {
                 ProgressView(L("正在读取启动项…", "Reading startup items…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
@@ -234,8 +235,6 @@ struct LaunchItemsView: View {
                     }
                 }
                 .listStyle(.inset)
-                // 只跟着错误提示的出现和消失动，重新读取时列表直接换
-                .valueMotion(launch.errorMessage != nil)
                 .transition(.opacity)
             }
         }
@@ -468,6 +467,7 @@ struct SecurityView: View {
 
 struct MaintenanceView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var expandedOutput: Set<MaintenanceTask> {
         get { model.ui.maintenanceExpandedOutput }
         nonmutating set { model.ui.maintenanceExpandedOutput = newValue }
@@ -514,9 +514,7 @@ struct MaintenanceView: View {
                             }
                             if !record.outcome.output.isEmpty {
                                 Button(expandedOutput.contains(task) ? L("收起输出", "Hide Output") : L("查看输出", "Show Output")) {
-                                    let toggle: () -> Void = { if expandedOutput.contains(task) { expandedOutput.remove(task) } else { expandedOutput.insert(task) } }
-                                    // 输出很长时直接展开/收起，动画排版太费时
-                                    if record.outcome.output.count > 4000 { toggle() } else { withReadingMotion(toggle) }
+                                    withClickMotion { if expandedOutput.contains(task) { expandedOutput.remove(task) } else { expandedOutput.insert(task) } }
                                 }
                                 .buttonStyle(AccentLinkStyle())
                             }
@@ -527,12 +525,15 @@ struct MaintenanceView: View {
                 }
                 .padding(.vertical, 10)
                 Spacer()
-                if running {
-                    ProgressView().controlSize(.small)
-                        .transition(.opacity)
-                } else {
-                    Button(L("运行", "Run")) { Task { await model.maintenance.run(task) } }
-                        .transition(.opacity)
+                // 按钮和转圈叠在同一个位置互相淡换，宽度不跳
+                ZStack(alignment: .trailing) {
+                    if running {
+                        ProgressView().controlSize(.small)
+                            .transition(.opacity)
+                    } else {
+                        Button(L("运行", "Run")) { Task { await model.maintenance.run(task) } }
+                            .transition(.opacity)
+                    }
                 }
             }
             if let record, expandedOutput.contains(task) {
@@ -543,7 +544,7 @@ struct MaintenanceView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 6))
                     .padding(.bottom, 10)
-                    .transition(.reveal)
+                    .transition(.reveal(animated: !reduceMotion))
             }
             if !last { Divider() }
         }

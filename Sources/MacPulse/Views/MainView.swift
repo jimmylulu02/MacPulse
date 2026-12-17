@@ -95,8 +95,6 @@ struct OverviewView: View {
                     suggestionSection
                 }
             }
-            // 开始、结束智能扫描时：状态行淡入淡出，扫描结果淡入，下面的内容平滑让位
-            .valueMotion(model.smartScan)
             .padding(.horizontal, 26)
             .padding(.vertical, 18)
             .frame(maxWidth: 980, alignment: .leading)
@@ -168,9 +166,10 @@ struct OverviewView: View {
                 // 正常 ↔ 需要注意时图标替换，和面板一样
                 Image(systemName: n == 0 ? Tone.ok.symbol : Tone.warning.symbol)
                     .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n)
             }
             .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
+            // 图标和颜色一起变（绿 ↔ 橙）
+            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n == 0)
             .fontWeight(.medium)
             .transition(.opacity)
         }

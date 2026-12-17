@@ -556,14 +556,17 @@ final class UninstallerModel {
             let second = await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: .moveToTrash) }.value
             result = merge(first, second)
         }
-        lastRemoval = result
-        lastRemovedAppName = app.name
-        if appRemoved {
-            apps.removeAll { $0.id == app.id }
-            if selectedID == app.id {
-                selectedID = nil
-                leftovers = []
-                leftoverSelection = []
+        // 卸载完成：应用从列表里滑走，完成提示淡入（只这一刻带动画）
+        withReadingMotion {
+            lastRemoval = result
+            lastRemovedAppName = app.name
+            if appRemoved {
+                apps.removeAll { $0.id == app.id }
+                if selectedID == app.id {
+                    selectedID = nil
+                    leftovers = []
+                    leftoverSelection = []
+                }
             }
         }
     }
@@ -685,7 +688,7 @@ final class LaunchItemsModel {
         guard !removing.contains(item.id) else { return }
         removing.insert(item.id)
         defer { removing.remove(item.id) }
-        errorMessage = nil
+        withReadingMotion { errorMessage = nil }
         do {
             try await Task.detached(priority: .userInitiated) { try await LaunchItemScanner.removeUserAgent(item) }.value
             // 删掉的那一行淡出，下面的行平滑上移（像访达删除项目）

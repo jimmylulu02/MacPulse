@@ -281,13 +281,14 @@ final class AppModel {
 
     func runSmartScan() {
         guard smartScan != .running else { return }
-        smartScan = .running
+        // 只有智能扫描的开始和结束带动画（状态行淡换、扫描结果淡入），其余部分照常更新
+        withReadingMotion { smartScan = .running }
         Task {
             async let junkScan: Void = junk.scan()
             async let launchScan: Void = launch.scan()
             async let security: Void = refreshSecurity()
             _ = await (junkScan, launchScan, security)
-            smartScan = .finished(Date())
+            withReadingMotion { smartScan = .finished(Date()) }
         }
     }
 

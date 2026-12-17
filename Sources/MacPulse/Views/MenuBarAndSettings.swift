@@ -199,7 +199,7 @@ struct MenuBarPanel: View {
                 // 测完新结果时数字按位滚动
                 Text(last)
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                    .rollingNumber(last, value: r.downloadBitsPerSecond)
+                    .rollingNumber(last)
             }
         }
 

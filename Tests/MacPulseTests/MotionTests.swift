@@ -51,8 +51,20 @@ import Testing
     #expect(files.contains(".valueMotion([large.scanning, large.scanned])"))
     #expect(files.contains(".valueMotion([space.trail.isEmpty, space.scanning])"))
     for source in [junk, files, manage] { #expect(source.contains(".transition(.banner)")) }
-    #expect(junk.contains(".transition(.reveal)"))
-    #expect(manage.contains(".transition(.reveal)"))
+    #expect(junk.contains(".transition(.reveal(animated: !reduceMotion"))
+    #expect(manage.contains(".transition(.reveal(animated: !reduceMotion"))
+    // 提示条在自己裁切的框里滑出，不从上面的栏滑过
+    #expect(files.components(separatedBy: ".clipped()").count - 1 >= 2)
+    // 审查退回过：动画只挂在真正变化的那一刻，不挂在整个页面上
+    #expect(!manage.contains(".valueMotion(apps.uninstalling)"))
+    #expect(!(try read("MainView.swift")).contains(".valueMotion(model.smartScan)"))
     #expect(tools.contains(".valueMotion([speed.running"))
-    #expect(components.contains(".rollingNumber(trailing)"))
+    #expect(components.contains(".rollingNumber(trailing, value: trailingValue)"))
+}
+
+/// 不做动画时展开内容直接出现，不空等淡入；点击的动画比读数快。
+@Test func revealAndClickMotionRespectReduceMotion() {
+    #expect(PanelMotion.click(reduceMotion: true) == nil)
+    #expect(PanelMotion.click(reduceMotion: false) != nil)
+    #expect(JunkView.animatedExpandLimit == 200)
 }

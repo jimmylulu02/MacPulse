@@ -183,8 +183,9 @@ struct SpeedTestProgress: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("正在测速…", "Testing…")).font(.headline)
                 // 每次更新匀速走完一格，进度条连续往前走，不一格一格跳
-                ProgressView(value: min(elapsed / total, 0.97))
-                    .animation(reduceMotion ? nil : .linear(duration: Self.tick), value: context.date)
+                let progress = min(elapsed / total, 0.97)
+                ProgressView(value: progress)
+                    .animation(reduceMotion ? nil : .linear(duration: Self.tick), value: progress)
                 Text(L("已用 \(Int(elapsed)) 秒，约需 \(Int(total)) 秒", "\(Int(elapsed)) s of about \(Int(total)) s"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -357,7 +358,7 @@ struct SpeedTestView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     SectionTitle(title: L("最近的测速", "Recent Tests"))
-                    Button(L("清除", "Clear")) { withReadingMotion { speed.clearHistory() } }.buttonStyle(.borderless)
+                    Button(L("清除", "Clear")) { withClickMotion { speed.clearHistory() } }.buttonStyle(.borderless)
                 }
                 GroupPanel {
                     ForEach(Array(speed.history.prefix(10).enumerated()), id: \.element.id) { index, record in
@@ -369,10 +370,10 @@ struct SpeedTestView: View {
                             Text(SpeedTestModel.connectionText(ConnectionKind(rawValue: record.connection) ?? .other))
                                 .foregroundStyle(.secondary).frame(minWidth: 70, alignment: .trailing)
                         }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .transition(.opacity)
                     }
                 }
-                // 新测完的一条从顶上滑入，旧的往下让
+                // 新测完的一条在顶上淡入，旧的平滑往下让
                 .valueMotion(speed.history.prefix(10).map(\.id))
             }
             .transition(.opacity)

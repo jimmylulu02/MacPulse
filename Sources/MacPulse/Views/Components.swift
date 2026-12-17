@@ -147,6 +147,8 @@ struct PanelRow<Content: View>: View {
 struct SectionTitle: View {
     let title: String
     var trailing: String? = nil
+    /// 右边数字对应的数值：给了就按变大变小决定往上还是往下滚。
+    var trailingValue: Double? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -154,7 +156,7 @@ struct SectionTitle: View {
             Spacer()
             if let trailing {
                 // 右边的数字变了按位滚动；固定的文字不变，不会动
-                Text(trailing).foregroundStyle(.secondary).monospacedDigit().rollingNumber(trailing)
+                Text(trailing).foregroundStyle(.secondary).monospacedDigit().rollingNumber(trailing, value: trailingValue)
             }
         }
     }
