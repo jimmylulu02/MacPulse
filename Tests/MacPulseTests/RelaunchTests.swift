@@ -15,11 +15,24 @@ import Testing
 @Test func relaunchWaitsForTheOldProcessAndQuotesNothing() {
     let path = "/Applications/Mac \"Pulse\"; rm -rf ~.app"
     let args = Relaunch.shellArguments(pid: 4242, appPath: path)
-    #expect(args.count == 3)
+    #expect(args.count == 4)
     #expect(args[0] == "-c")
     #expect(!args[1].contains(path))
     #expect(args[1].contains("kill -0 4242"))
     #expect(args[1].contains("[ $i -gt 100 ] && exit 0"))
-    #expect(args[1].hasSuffix("/usr/bin/open \"$0\""))
-    #expect(args[2] == path)
+    #expect(args[1].hasSuffix("/usr/bin/open \"$1\""))
+    #expect(args[3] == path)
+}
+
+/// 审查退回过：重新打开的脚本要等确定退出时才启动（连点、退出被拦下都不会多开）。
+@Test func relaunchHelperStartsOnlyWhenQuitting() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let app = try String(contentsOf: root.appendingPathComponent("Sources/MacPulse/MacPulseApp.swift"), encoding: .utf8)
+    let relaunch = try String(contentsOf: root.appendingPathComponent("Sources/MacPulse/Support/Relaunch.swift"), encoding: .utf8)
+    let willTerminate = try #require(app.range(of: "func applicationWillTerminate"))
+    #expect(app[willTerminate.upperBound...].contains("Relaunch.launchHelperIfRequested()"))
+    let now = try #require(relaunch.range(of: "static func now()"))
+    let nowBody = relaunch[now.upperBound...].prefix(200)
+    #expect(!nowBody.contains("Process()"))
+    #expect(nowBody.contains("!requested"))
 }

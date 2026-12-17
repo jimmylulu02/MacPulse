@@ -77,6 +77,8 @@ final class Prefs {
     static let thresholdOptions: [Int] = [50, 100, 250, 500, 1000]
 
     private init() {
+        // 系统菜单实际用的语言：系统在启动时按应用包里的语言（en、zh-Hans）和首选语言选好了，直接读它
+        let launched = Bundle.main.preferredLocalizations.first
         language = AppLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
         showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
         menuBarMetric = MenuBarMetric(rawValue: defaults.string(forKey: "menuBarMetric") ?? "") ?? .cpu
@@ -91,7 +93,7 @@ final class Prefs {
         let threshold = defaults.integer(forKey: "largeFileThresholdMB")
         largeFileThresholdMB = Self.thresholdOptions.contains(threshold) ? threshold : 100
         applyLanguage()
-        menusAreChinese = isChinese
+        menusAreChinese = launched.map { $0.hasPrefix("zh") } ?? isChinese
     }
 
     /// 系统首选语言是不是中文。要读系统全局的设置：Locale.preferredLanguages 会先给出下面 applyLanguage

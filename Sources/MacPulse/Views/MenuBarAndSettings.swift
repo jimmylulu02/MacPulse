@@ -318,7 +318,9 @@ private struct GeneralSettings: View {
             // 像系统设置里给应用换语言：菜单栏要重新打开才变，给一个「重新打开」按钮
             if prefs.menusNeedRelaunch {
                 LabeledContent {
-                    Button(L("重新打开", "Relaunch")) { Relaunch.now() }
+                    if Relaunch.isAvailable {
+                        Button(L("重新打开", "Relaunch")) { Relaunch.now() }
+                    }
                 } label: {
                     Text(L("菜单栏在重新打开后切换", "The menu bar changes after relaunch"))
                         .foregroundStyle(.secondary)
