@@ -256,7 +256,7 @@ struct OverviewView: View {
             LevelBar(value: value, tone: tone)
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 48, alignment: .trailing)
                 .rollingNumber(Fmt.percent(value), value: value)
-            Text(note).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 220, alignment: .leading)
+            Text(note).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 244, alignment: .leading)
                 .rollingNumber(rollNote ? note : "")
         }
     }
