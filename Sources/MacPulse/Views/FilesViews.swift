@@ -37,6 +37,7 @@ struct LargeFilesView: View {
                                 .transition(.banner)
                         }
                     }
+                    .frame(maxWidth: .infinity)
                     .clipped()
                     table
                 }
@@ -192,6 +193,7 @@ struct SpaceLensView: View {
                                 .transition(.banner)
                         }
                     }
+                    .frame(maxWidth: .infinity)
                     .clipped()
                     ZStack {
                         if space.scanning {

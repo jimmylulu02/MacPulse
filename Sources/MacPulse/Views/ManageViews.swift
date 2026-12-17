@@ -398,7 +398,7 @@ struct SecurityView: View {
                 .valueMotion(model.security)
                 let risky = model.launch.items.filter { !$0.risks.isEmpty }
                 if !risky.isEmpty {
-                    SectionTitle(title: L("需要检查的启动项", "Startup Items to Review"), trailing: "\(risky.count)")
+                    SectionTitle(title: L("需要检查的启动项", "Startup Items to Review"), trailing: "\(risky.count)", trailingValue: Double(risky.count))
                     GroupPanel {
                         ForEach(Array(risky.prefix(5).enumerated()), id: \.element.id) { index, i in
                             let owner = model.launch.owner(of: i)

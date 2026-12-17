@@ -137,7 +137,8 @@ struct OverviewView: View {
                 }
             }
             Spacer()
-            statusLine
+            // 转圈和状态文字叠在同一个位置淡换，不并排挤一下
+            ZStack(alignment: .trailing) { statusLine }
         }
     }
 

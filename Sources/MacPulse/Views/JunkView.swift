@@ -122,13 +122,17 @@ struct JunkView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // 提示条在自己的框里从上方滑出，不压到别的内容上
+                // 没有提示条时这一格高度为 0，下面用负间距抵掉，顶部不多出空白
                 VStack(spacing: 0) {
                     if let r = junk.lastRemoval {
                         RemovalBanner(result: r, movedToTrash: junk.lastRemovalMovedToTrash) { withClickMotion { junk.lastRemoval = nil } }
+                            .padding(.bottom, 16)
                             .transition(.banner)
                     }
                 }
+                .frame(maxWidth: .infinity)
                 .clipped()
+                .padding(.bottom, -16)
                 if let r = junk.result {
                     let found = L("共找到 \(Fmt.bytes(r.totalSize))", "\(Fmt.bytes(r.totalSize)) found")
                     let selected = L("已选 \(Fmt.bytes(junk.selectedSize))", "\(Fmt.bytes(junk.selectedSize)) selected")
