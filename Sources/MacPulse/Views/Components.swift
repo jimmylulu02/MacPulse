@@ -153,7 +153,8 @@ struct SectionTitle: View {
             Text(title).font(.headline)
             Spacer()
             if let trailing {
-                Text(trailing).foregroundStyle(.secondary).monospacedDigit()
+                // 右边的数字变了按位滚动；固定的文字不变，不会动
+                Text(trailing).foregroundStyle(.secondary).monospacedDigit().rollingNumber(trailing)
             }
         }
     }

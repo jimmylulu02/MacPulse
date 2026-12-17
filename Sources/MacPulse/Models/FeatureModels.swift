@@ -688,9 +688,10 @@ final class LaunchItemsModel {
         errorMessage = nil
         do {
             try await Task.detached(priority: .userInitiated) { try await LaunchItemScanner.removeUserAgent(item) }.value
-            items.removeAll { $0.id == item.id }
+            // 删掉的那一行淡出，下面的行平滑上移（像访达删除项目）
+            withReadingMotion { items.removeAll { $0.id == item.id } }
         } catch {
-            errorMessage = error.localizedDescription
+            withReadingMotion { errorMessage = error.localizedDescription }
         }
     }
 }

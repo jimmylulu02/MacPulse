@@ -85,6 +85,13 @@ extension PanelMotion {
 extension AnyTransition {
     /// 删除完成提示条、警告这类插在内容上方的条：从上方滑入并淡入，下面的内容跟着平滑下移（像系统设置里的提示）。
     static var banner: AnyTransition { .move(edge: .top).combined(with: .opacity) }
+
+    /// 展开、收起的内容（像访达展开文件夹）：展开时先让出空间，内容随后淡入，不和下面还在移动的行叠在一起；
+    /// 收起时内容先快速淡出，空间再合上。
+    static var reveal: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2 * PanelMotion.slowdown).delay(0.2 * PanelMotion.slowdown)),
+                    removal: .opacity.animation(PanelMotion.exit))
+    }
 }
 
 /// 面板里的一段内容放在一张圆角毛玻璃卡片上（像控制中心的模块）。

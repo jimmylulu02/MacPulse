@@ -39,3 +39,20 @@ import Testing
     #expect(MonitorView.perCoreMotionKey([0.30]) != MonitorView.perCoreMotionKey([0.34]))
     #expect(MonitorView.perCoreMotionKey([.nan, .infinity, -1, 2]) == [0, 0, 0, 50])
 }
+
+/// 用户要「仿照 macOS 自带应用」把动效补全：各页换屏淡入淡出、提示条从上方滑入、展开内容等空间让出来再淡入（不叠在下面的行上）。
+@Test func featurePagesChangeScreensSmoothly() throws {
+    let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/MacPulse/Views")
+    func read(_ name: String) throws -> String { try String(contentsOf: views.appendingPathComponent(name), encoding: .utf8) }
+    let junk = try read("JunkView.swift"), files = try read("FilesViews.swift"), manage = try read("ManageViews.swift")
+    let tools = try read("ToolsViews.swift"), components = try read("Components.swift")
+    #expect(junk.contains(".valueMotion(screen)"))
+    #expect(files.contains(".valueMotion([large.scanning, large.scanned])"))
+    #expect(files.contains(".valueMotion([space.trail.isEmpty, space.scanning])"))
+    for source in [junk, files, manage] { #expect(source.contains(".transition(.banner)")) }
+    #expect(junk.contains(".transition(.reveal)"))
+    #expect(manage.contains(".transition(.reveal)"))
+    #expect(tools.contains(".valueMotion([speed.running"))
+    #expect(components.contains(".rollingNumber(trailing)"))
+}

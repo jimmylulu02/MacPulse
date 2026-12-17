@@ -194,9 +194,12 @@ struct MenuBarPanel: View {
                 .contentTransition(.numericText())
                 .animation(PanelMotion.value(reduceMotion: reduceMotion), value: rates)
             if let r = model.speed.latest {
-                Text(L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
-                       "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))"))
+                let last = L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
+                             "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))")
+                // 测完新结果时数字按位滚动
+                Text(last)
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    .rollingNumber(last, value: r.downloadBitsPerSecond)
             }
         }
 
