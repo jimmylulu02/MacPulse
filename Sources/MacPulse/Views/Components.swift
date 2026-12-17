@@ -58,6 +58,8 @@ struct LevelBar: View {
                 }
             }
             .clipShape(shape)
+            // 显示的百分比或颜色变了，长度和颜色一起平滑地变过去（减弱动态效果时直接变）
+            .valueMotion("\(Fmt.percent(v)) \(tone ?? Tone.load(v))")
             .frame(height: 16)
             .accessibilityElement()
             .accessibilityValue(Fmt.percent(v))

@@ -196,7 +196,7 @@ struct OverviewView: View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
             Text(title).foregroundStyle(.secondary)
-            Text(value).fontWeight(.semibold)
+            Text(value).fontWeight(.semibold).rollingNumber(value)
         }
     }
 
@@ -215,7 +215,7 @@ struct OverviewView: View {
                              note: L("压力\(s.memory.pressure.label) · 交换 \(Fmt.memory(s.memory.swapUsed))",
                                      "Pressure \(s.memory.pressure.label.lowercased()) · swap \(Fmt.memory(s.memory.swapUsed))"))
                     if let g = s.gpu.utilization {
-                        vitalRow("cpu.fill", "GPU", g, note: s.gpu.name ?? model.info?.chip ?? "")
+                        vitalRow("cpu.fill", "GPU", g, note: s.gpu.name ?? model.info?.chip ?? "", rollNote: false)
                     }
                     if let b = s.battery {
                         vitalRow(b.isCharging ? "battery.100percent.bolt" : "battery.75percent", L("电池", "Battery"), b.level,
@@ -245,13 +245,18 @@ struct OverviewView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func vitalRow(_ symbol: String, _ title: String, _ value: Double, tone: Tone? = nil, note: String) -> some View {
+    /// rollNote：说明里是会变的读数（负载、交换）才滚动；GPU 型号这种不变的文字不滚。
+    private func vitalRow(_ symbol: String, _ title: String, _ value: Double, tone: Tone? = nil, note: String,
+                          rollNote: Bool = true) -> some View {
         PanelRow {
             Image(systemName: symbol).frame(width: 20).foregroundStyle(.secondary)
             Text(title).frame(width: 84, alignment: .leading)
+            // 进度条自己会平滑地变到新读数；数字按位滚动，和面板一样
             LevelBar(value: value, tone: tone)
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 48, alignment: .trailing)
-            Text(note).foregroundStyle(.secondary).lineLimit(1).frame(width: 220, alignment: .leading)
+                .rollingNumber(Fmt.percent(value), value: value)
+            Text(note).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 244, alignment: .leading)
+                .rollingNumber(rollNote ? note : "")
         }
     }
 

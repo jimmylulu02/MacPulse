@@ -32,6 +32,45 @@ enum PanelMotion {
     }
 }
 
+/// 主窗口和面板共用的读数动效：显示出来的值（文字）变了才动，没变不做动画，省 CPU。
+struct ValueMotion<V: Equatable>: ViewModifier {
+    let value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+    }
+}
+
+extension View {
+    /// 进度条、颜色、图表跟着新读数平滑地变过去（0.4 秒减速）；减弱动态效果时直接变。
+    func valueMotion<V: Equatable>(_ value: V) -> some View { modifier(ValueMotion(value: value)) }
+
+    /// 文字里的数字按位滚动到新值，和面板一样。给了 value 时按增减决定往上还是往下滚。
+    func rollingNumber(_ text: String, value: Double? = nil) -> some View {
+        modifier(RollingNumber(text: text, value: value))
+    }
+}
+
+struct RollingNumber: ViewModifier {
+    let text: String
+    let value: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .contentTransition(Self.transition(for: text, value: value, reduceMotion: reduceMotion))
+            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: text)
+    }
+
+    /// 带数字的文字按位滚动；不带数字的文字（「正常」「偏高」）只淡入淡出；减弱动态效果时直接换。
+    static func transition(for text: String, value: Double?, reduceMotion: Bool) -> ContentTransition {
+        if reduceMotion { return .identity }
+        guard text.contains(where: \.isNumber) else { return .opacity }
+        return value.map { .numericText(value: $0) } ?? .numericText()
+    }
+}
+
 /// 面板里的一段内容放在一张圆角毛玻璃卡片上（像控制中心的模块）。
 /// 卡片属于内容层，按 HIG 用系统标准材质，不用 Liquid Glass（玻璃只留给按钮）；
 /// 打开「降低透明度」时换成不透明的底色。

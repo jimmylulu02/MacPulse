@@ -87,6 +87,7 @@ struct AIQuotaList: View {
                 Text(L("剩余 \(Fmt.percent(remaining))", "\(Fmt.percent(remaining)) left"))
                     .fontWeight(.semibold).monospacedDigit()
                     .frame(width: 70, alignment: .trailing)
+                    .rollingNumber(Fmt.percent(remaining), value: remaining)
             }
             if let reset = Fmt.resetText(w.resetsAt, now: now) {
                 Text(reset).font(.caption).foregroundStyle(.secondary).padding(.leading, 60)
