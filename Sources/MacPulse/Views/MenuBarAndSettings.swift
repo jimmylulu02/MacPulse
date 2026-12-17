@@ -315,8 +315,17 @@ private struct GeneralSettings: View {
             Picker(L("语言", "Language"), selection: $prefs.language) {
                 ForEach(AppLanguage.allCases) { Text($0.label).tag($0) }
             }
-            Text(L("系统菜单在退出并重新打开 MacPulse 后切换", "System menus switch after you quit and reopen MacPulse"))
-                .font(.callout).foregroundStyle(.secondary)
+            // 像系统设置里给应用换语言：菜单栏要重新打开才变，给一个「重新打开」按钮
+            if prefs.menusNeedRelaunch {
+                LabeledContent {
+                    if Relaunch.isAvailable {
+                        Button(L("重新打开", "Relaunch")) { Relaunch.now() }
+                    }
+                } label: {
+                    Text(L("菜单栏在重新打开后切换", "The menu bar changes after relaunch"))
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Section(L("外观", "Appearance")) {
                 LabeledContent(L("配色", "Accent Color")) { AccentPicker(prefs: prefs) }

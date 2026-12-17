@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             AppModel.shared.speed.cancel()
             AppModel.shared.ai.cancelAll()
+            Relaunch.launchHelperIfRequested()
         }
     }
 }
