@@ -87,9 +87,9 @@ struct MonitorView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.headline)
                 Spacer()
-                Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+                Text(value).font(.title3.weight(.semibold)).monospacedDigit().rollingNumber(value)
             }
-            Text(subtitle).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            Text(subtitle).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).rollingNumber(subtitle)
             chart().frame(height: 120)
         }
         .padding(14)
@@ -138,6 +138,8 @@ struct MonitorView: View {
             }
             .chartYScale(domain: 0...100)
             .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
+            // 每根柱子平滑地长高、变矮（按显示的整数百分比，没变就不动）
+            .valueMotion(s.cpu.perCore.map { Int(($0 * 100).rounded()) })
             .frame(height: 110)
             .padding(14)
             .background(.fill.quinary, in: RoundedRectangle(cornerRadius: 10))
@@ -184,7 +186,7 @@ struct MonitorView: View {
         PanelRow(showDivider: !last) {
             Text(k).foregroundStyle(.secondary)
             Spacer()
-            Text(v).monospacedDigit().lineLimit(1)
+            Text(v).monospacedDigit().lineLimit(1).rollingNumber(v)
         }
     }
 
@@ -209,8 +211,10 @@ struct MonitorView: View {
                         Spacer()
                         Text(Fmt.cpu(p.cpuPercent)).monospacedDigit().frame(width: 70, alignment: .trailing)
                             .foregroundStyle(model.processSort == .cpu ? .primary : .secondary)
+                            .rollingNumber(Fmt.cpu(p.cpuPercent))
                         Text(Fmt.memory(p.memoryBytes)).monospacedDigit().frame(width: 90, alignment: .trailing)
                             .foregroundStyle(model.processSort == .memory ? .primary : .secondary)
+                            .rollingNumber(Fmt.memory(p.memoryBytes))
                         Menu {
                             if model.canQuitGracefully(p) {
                                 Button(L("退出", "Quit")) { model.quitProcess(p) }
@@ -234,6 +238,8 @@ struct MonitorView: View {
                     }
                 }
             }
+            // 排名变化时各行滑到新位置，不是一下子跳（和面板一样）
+            .valueMotion(model.processes.prefix(15).map(\.id))
         }
     }
 

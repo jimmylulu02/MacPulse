@@ -32,6 +32,26 @@ enum PanelMotion {
     }
 }
 
+/// 主窗口和面板共用的读数动效：显示出来的值（文字）变了才动，没变不做动画，省 CPU。
+struct ValueMotion<V: Equatable>: ViewModifier {
+    let value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+    }
+}
+
+extension View {
+    /// 进度条、颜色、图表跟着新读数平滑地变过去（0.4 秒减速）；减弱动态效果时直接变。
+    func valueMotion<V: Equatable>(_ value: V) -> some View { modifier(ValueMotion(value: value)) }
+
+    /// 文字里的数字按位滚动到新值，和面板一样。
+    func rollingNumber(_ text: String) -> some View {
+        contentTransition(.numericText()).valueMotion(text)
+    }
+}
+
 /// 面板里的一段内容放在一张圆角毛玻璃卡片上（像控制中心的模块）。
 /// 卡片属于内容层，按 HIG 用系统标准材质，不用 Liquid Glass（玻璃只留给按钮）；
 /// 打开「降低透明度」时换成不透明的底色。

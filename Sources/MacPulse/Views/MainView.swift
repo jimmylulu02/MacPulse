@@ -196,7 +196,7 @@ struct OverviewView: View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
             Text(title).foregroundStyle(.secondary)
-            Text(value).fontWeight(.semibold)
+            Text(value).fontWeight(.semibold).rollingNumber(value)
         }
     }
 
@@ -249,9 +249,14 @@ struct OverviewView: View {
         PanelRow {
             Image(systemName: symbol).frame(width: 20).foregroundStyle(.secondary)
             Text(title).frame(width: 84, alignment: .leading)
+            // 显示的百分比变了，进度条（含颜色）和数字一起平滑地变过去，和面板一样
             LevelBar(value: value, tone: tone)
+                .valueMotion(Fmt.percent(value))
             Text(Fmt.percent(value)).fontWeight(.semibold).monospacedDigit().frame(width: 48, alignment: .trailing)
+                .contentTransition(.numericText(value: value))
+                .valueMotion(Fmt.percent(value))
             Text(note).foregroundStyle(.secondary).lineLimit(1).frame(width: 220, alignment: .leading)
+                .rollingNumber(note)
         }
     }
 
