@@ -67,6 +67,12 @@ final class Prefs {
     /// 当前是否显示中文（由 language 推出来，供 L() 使用）。
     private(set) var isChinese: Bool = true
 
+    /// 这次启动时系统菜单用的语言是不是中文（系统菜单只在启动时读一次）。
+    @ObservationIgnored private(set) var menusAreChinese: Bool = true
+
+    /// 换了语言、系统菜单还停在旧语言：要重新打开 MacPulse 才会跟着变。
+    var menusNeedRelaunch: Bool { isChinese != menusAreChinese }
+
     static let refreshOptions: [Double] = [1, 2, 5]
     static let thresholdOptions: [Int] = [50, 100, 250, 500, 1000]
 
@@ -85,6 +91,7 @@ final class Prefs {
         let threshold = defaults.integer(forKey: "largeFileThresholdMB")
         largeFileThresholdMB = Self.thresholdOptions.contains(threshold) ? threshold : 100
         applyLanguage()
+        menusAreChinese = isChinese
     }
 
     /// 系统首选语言是不是中文。要读系统全局的设置：Locale.preferredLanguages 会先给出下面 applyLanguage
