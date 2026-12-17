@@ -30,7 +30,7 @@ private func followUpHome() throws -> URL {
     let home = try followUpHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
-    let line = #"{"timestamp":"2026-12-14T08:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":25,"window_minutes":300,"resets_at":1797248046}}}}"#
+    let line = #"{"timestamp":"2026-12-14T05:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":25,"window_minutes":300,"resets_at":1797248046}}}}"#
     // 名字按字母排在年份前面的大目录
     let archive = sessions.appendingPathComponent("archive", isDirectory: true)
     try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)

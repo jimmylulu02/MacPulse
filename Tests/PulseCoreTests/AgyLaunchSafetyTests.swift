@@ -275,7 +275,7 @@ private func waitUntil(timeout: TimeInterval = 20, _ condition: () -> Bool) asyn
 // MARK: - G1-3 Codex 日志从新到旧找
 
 private func codexLogLine(used: Int) -> String {
-    #"{"timestamp":"2026-12-14T08:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":\#(used),"window_minutes":300,"resets_at":1797248046}}}}"#
+    #"{"timestamp":"2026-12-14T05:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":\#(used),"window_minutes":300,"resets_at":1797248046}}}}"#
 }
 
 private func writeCodexFile(_ url: URL, used: Int, modified: Date) throws {

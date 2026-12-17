@@ -227,7 +227,7 @@ private func readPID(_ url: URL) -> pid_t? {
 
 private func codexWindowLine(minutes: String, resetsAt: String? = "1797248046", used: String = "40") -> String {
     let reset = resetsAt.map { #","resets_at":\#($0)"# } ?? ""
-    return #"{"timestamp":"2026-12-14T08:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":\#(used),"window_minutes":\#(minutes)\#(reset)}}}}"#
+    return #"{"timestamp":"2026-12-14T05:59:03Z","payload":{"rate_limits":{"primary":{"used_percent":\#(used),"window_minutes":\#(minutes)\#(reset)}}}}"#
 }
 
 @Test(arguments: [("1", QuotaWindowKind.fiveHour), ("300", .fiveHour), ("720", .fiveHour),

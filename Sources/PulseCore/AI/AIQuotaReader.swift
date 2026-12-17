@@ -377,11 +377,10 @@ public struct AIQuotaReader: Sendable {
 
         // 修改时间最新的文件里不一定是最新的额度：Codex 有时会往很早以前的会话文件里追加一行别的内容，
         // 那个文件里的额度还是当时的。所以比较每个文件最后一条额度记录本身的时间，取最新的。
-        // 记录写进文件时，文件的修改时间不会早于记录时间，所以修改时间早于已找到的记录时，后面的文件不用再看。
+        // 修改时间也可能被往回改（从备份恢复等），所以不按它提前停止，最近的 30 个文件都看。
         var best: AIQuota?
         for file in files.prefix(30) {
-            if let best, file.modified < best.asOf { break }
-            if let quota = try? Self.readCodexTail(from: file.url, now: now, undated: file.modified),
+            if let quota = Self.readCodexTail(from: file.url, now: now, undated: file.modified),
                best.map({ quota.asOf > $0.asOf }) ?? true {
                 best = quota
             }
@@ -389,32 +388,47 @@ public struct AIQuotaReader: Sendable {
         return best.map { .success($0) } ?? .failure(.noData)
     }
 
-    private static func readCodexTail(from url: URL, now: Date, undated: Date) throws -> AIQuota? {
+    /// 文件末尾最后一条可用的额度记录。额度记录写得很勤，通常末尾 256 KB 里就有；没有再看末尾 4 MB。
+    private static func readCodexTail(from url: URL, now: Date, undated: Date) -> AIQuota? {
         guard let handle = openRegularFile(url.path) else { return nil }
         defer { try? handle.close() }
+        for limit: UInt64 in [256 * 1024, 4 * 1024 * 1024] {
+            guard let result = try? readCodexTail(handle, limit: limit, now: now, undated: undated) else { return nil }
+            if result.quota != nil || result.wholeFile { return result.quota }
+        }
+        return nil
+    }
+
+    /// 读末尾 limit 字节里最后一条额度记录。wholeFile：这次已经读到了文件开头。
+    private static func readCodexTail(_ handle: FileHandle, limit: UInt64, now: Date, undated: Date)
+        throws -> (quota: AIQuota?, wholeFile: Bool) {
         let size = try handle.seekToEnd()
-        let count = min(size, 4 * 1024 * 1024)
+        let count = min(size, limit)
         let offset = size - count
-        try handle.seek(toOffset: offset)
-        guard let data = try handle.read(upToCount: Int(count)) else { return nil }
+        // 多读前面一个字节：它是换行时，窗口里第一行是完整的，不能当残行丢掉
+        let readFrom = offset > 0 ? offset - 1 : 0
+        try handle.seek(toOffset: readFrom)
+        guard let data = try handle.read(upToCount: Int(size - readFrom)) else { return (nil, offset == 0) }
 
         var start = data.startIndex
         if offset > 0 {
-            guard let newline = data.firstIndex(of: 0x0A) else { return nil }
+            guard let newline = data.firstIndex(of: 0x0A) else { return (nil, false) }
             start = data.index(after: newline)
         }
         var end = data.endIndex
         while end > start {
             let newline = data[start..<end].lastIndex(of: 0x0A)
             let lineStart = newline.map { data.index(after: $0) } ?? start
+            // 时间比现在晚 5 分钟以上的记录（时钟曾经走快时写下的）不可信，跳过，继续往前找
             if let line = String(data: data[lineStart..<end], encoding: .utf8),
                line.contains("\"rate_limits\""),
-               let quota = parseCodexRateLimits(jsonLine: line, now: now, undated: undated) {
-                return quota
+               let quota = parseCodexRateLimits(jsonLine: line, now: now, undated: undated),
+               quota.asOf <= now.addingTimeInterval(300) {
+                return (quota, offset == 0)
             }
             end = newline ?? start
         }
-        return nil
+        return (nil, offset == 0)
     }
 
     /// 遍历顺序：全是数字的名字（年、月、日目录）在前，按倒序（从新到旧）；其他名字放在后面，也按倒序。

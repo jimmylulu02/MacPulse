@@ -9,7 +9,7 @@ private let ordinaryCodexLine = #"{"type":"event_msg","payload":{"type":"task_co
 
 private func codexLine(usedPercent: Int = 44) -> String {
     #"""
-    {"timestamp":"2026-12-14T08:59:03.512Z","ordinal":12,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{},"last_token_usage":{},"last_usage_includes_reasoning":true,"model_context_window":272000},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":\#(usedPercent),"window_minutes":300,"resets_at":1797248046},"secondary":{"used_percent":45.0,"window_minutes":10080,"resets_at":1797695194},"credits":{"has_credits":true,"unlimited":false,"balance":"727.59"},"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":null}}}
+    {"timestamp":"2026-12-14T05:59:03.512Z","ordinal":12,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{},"last_token_usage":{},"last_usage_includes_reasoning":true,"model_context_window":272000},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":\#(usedPercent),"window_minutes":300,"resets_at":1797248046},"secondary":{"used_percent":45.0,"window_minutes":10080,"resets_at":1797695194},"credits":{"has_credits":true,"unlimited":false,"balance":"727.59"},"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":null}}}
     """#
 }
 
@@ -53,7 +53,7 @@ private func writeCodexLog(_ content: String, to url: URL, modifiedAt: Date) thr
     let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: codexLine(), now: quotaNow))
     #expect(quota.provider == .codex)
     #expect(quota.plan == "plus")
-    #expect(abs(quota.asOf.timeIntervalSince1970 - 1_797_238_743.512) < 1e-6)
+    #expect(abs(quota.asOf.timeIntervalSince1970 - 1_797_227_943.512) < 1e-6)
     #expect(quota.windows.map(\.kind) == [.fiveHour, .weekly])
     let fiveHour = try #require(quota.windows.first)
     let weekly = try #require(quota.windows.last)
@@ -77,20 +77,20 @@ func codexRateLimitsRejectMissingNullAndMalformedRecords(line: String) {
 }
 
 @Test func codexRateLimitsUseQueryTimeForAnInvalidTimestamp() throws {
-    let line = codexLine().replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-14T08:59:03.512Zx")
+    let line = codexLine().replacingOccurrences(of: "2026-12-14T05:59:03.512Z", with: "2026-12-14T05:59:03.512Zx")
     let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: line, now: quotaNow))
     #expect(quota.asOf == quotaNow)
 }
 
 @Test func codexRateLimitsKeepTheFirstWindowOfEachKind() throws {
     let line = #"""
-        {"timestamp":"2026-12-14T08:59:03Z","payload":{"rate_limits":{
+        {"timestamp":"2026-12-14T05:59:03Z","payload":{"rate_limits":{
           "primary":{"used_percent":-10,"window_minutes":720,"resets_at":1797248046},
           "secondary":{"used_percent":25,"window_minutes":300,"resets_at":1797248046}
         }}}
         """#
     let quota = try #require(AIQuotaReader.parseCodexRateLimits(jsonLine: line, now: quotaNow))
-    #expect(quota.asOf == Date(timeIntervalSince1970: 1_797_238_743))
+    #expect(quota.asOf == Date(timeIntervalSince1970: 1_797_227_943))
     #expect(quota.plan == nil)
     #expect(quota.windows == [QuotaWindow(kind: .fiveHour, remainingFraction: 1, resetsAt: codexPrimaryReset)])
 }
@@ -282,35 +282,106 @@ func speedTestRejectsIncompleteOrFailedOutput(output: String) {
     let home = try makeQuotaTestHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions/2026", isDirectory: true)
-    try FileManager.default.createDirectory(at: sessions.appendingPathComponent("11/23"), withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: sessions.appendingPathComponent("12/15"), withIntermediateDirectories: true)
-    let oldRecord = codexLine(usedPercent: 90).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-11-24T00:59:43.029Z")
-    try writeCodexLog([oldRecord, ordinaryCodexLine].joined(separator: "\n"),
-                      to: sessions.appendingPathComponent("11/23/rollout-old.jsonl"), modifiedAt: quotaNow)
-    let newRecord = codexLine(usedPercent: 25).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-13T20:36:48.315Z")
-    try writeCodexLog(newRecord, to: sessions.appendingPathComponent("12/15/rollout-new.jsonl"),
-                      modifiedAt: quotaNow.addingTimeInterval(-3_600))
+    let old = codexRecord(at: "2026-11-24T00:59:43.029Z", used: 90, weeklyUsed: 0)
+    try writeCodexLog([old, ordinaryCodexLine].joined(separator: "\n"),
+                      to: try codexFile(sessions, "11/23/rollout-old.jsonl"), modifiedAt: quotaNow)
+    try writeCodexLog(codexRecord(at: "2026-12-13T20:36:48.315Z", used: 25, weeklyUsed: 83),
+                      to: try codexFile(sessions, "12/15/rollout-new.jsonl"), modifiedAt: quotaNow.addingTimeInterval(-3_600))
 
     let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(abs(try #require(quota.windows.last).remainingFraction - 0.17) < 1e-9)   // 本周：面板上出错的就是这一项
     #expect(quota.windows.first?.remainingFraction == 0.75)
-    #expect(abs(quota.asOf.timeIntervalSince1970 - 1797194208.315) < 1e-6)
+    #expect(abs(quota.asOf.timeIntervalSince1970 - 1_797_194_208.315) < 1e-6)
 }
 
-/// 没写时间的额度记录按文件的修改时间算，不当成「刚刚」，不会压过别的文件里更新的记录。
+/// 修改时间被往回改过（从备份恢复等）的文件里，更新的记录也要找到。
+@Test func codexReaderDoesNotTrustModifiedTimesToStopEarly() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try writeCodexLog(codexRecord(at: "2026-12-14T05:00:00Z", used: 90),
+                      to: try codexFile(sessions, "rollout-a.jsonl"), modifiedAt: quotaNow)
+    try writeCodexLog(codexRecord(at: "2026-12-14T05:10:00Z", used: 25),
+                      to: try codexFile(sessions, "rollout-b.jsonl"), modifiedAt: quotaNow.addingTimeInterval(-7_200))
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+/// 时钟走快时写下的「未来」记录不压过真正最新的记录；同一个文件里会往前找可信的那条。
+@Test func codexReaderSkipsRecordsFromTheFuture() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    let skewed = [codexRecord(at: "2026-12-14T04:00:00Z", used: 50), codexRecord(at: "2026-12-14T08:00:00Z", used: 90),
+                  ordinaryCodexLine].joined(separator: "\n")
+    try writeCodexLog(skewed, to: try codexFile(sessions, "rollout-skewed.jsonl"), modifiedAt: quotaNow)
+    let alone = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(alone.windows.first?.remainingFraction == 0.5)
+
+    try writeCodexLog(codexRecord(at: "2026-12-14T06:30:00Z", used: 25),
+                      to: try codexFile(sessions, "rollout-fresh.jsonl"), modifiedAt: quotaNow.addingTimeInterval(-60))
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+/// 没写时间的额度记录按文件的修改时间算，不当成「刚刚」。
 @Test func codexRecordWithoutTimeCountsAsTheFileTime() async throws {
     let home = try makeQuotaTestHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
-    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
     let undated = #"{"payload":{"rate_limits":{"primary":{"used_percent":90,"window_minutes":300,"resets_at":1797248046}}}}"#
-    try writeCodexLog(undated, to: sessions.appendingPathComponent("rollout-undated.jsonl"),
-                      modifiedAt: quotaNow.addingTimeInterval(-7_200))
+    let undatedTime = quotaNow.addingTimeInterval(-7_200)   // 04:33:20
+    try writeCodexLog(undated, to: try codexFile(sessions, "rollout-undated.jsonl"), modifiedAt: undatedTime)
     let alone = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
-    #expect(alone.asOf == quotaNow.addingTimeInterval(-7_200))
+    #expect(alone.asOf == undatedTime)
 
-    let dated = codexLine(usedPercent: 25).replacingOccurrences(of: "2026-12-14T08:59:03.512Z", with: "2026-12-14T05:00:00Z")
-    try writeCodexLog(dated, to: sessions.appendingPathComponent("rollout-dated.jsonl"),
-                      modifiedAt: quotaNow.addingTimeInterval(-3_600))
+    // 别的文件里的记录更新：用它
+    let dated = try codexFile(sessions, "rollout-dated.jsonl")
+    try writeCodexLog(codexRecord(at: "2026-12-14T05:00:00Z", used: 25), to: dated, modifiedAt: quotaNow.addingTimeInterval(-3_600))
+    let newer = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(newer.windows.first?.remainingFraction == 0.75)
+    #expect(newer.asOf == Date(timeIntervalSince1970: 1_797_224_400))
+
+    // 别的文件里的记录更旧：没写时间的这条按 04:33:20 算，比它新
+    try writeCodexLog(codexRecord(at: "2026-12-14T04:00:00Z", used: 25), to: dated, modifiedAt: quotaNow.addingTimeInterval(-3_600))
+    let older = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(abs(try #require(older.windows.first).remainingFraction - 0.1) < 1e-9)
+    #expect(older.asOf == undatedTime)
+}
+
+/// 两个文件里的记录时间一样时，用修改时间较新的那个文件。
+@Test func codexReaderBreaksTiesByTheNewerFile() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+    try writeCodexLog(codexRecord(at: "2026-12-14T05:00:00Z", used: 25),
+                      to: try codexFile(sessions, "rollout-a.jsonl"), modifiedAt: quotaNow)
+    try writeCodexLog(codexRecord(at: "2026-12-14T05:00:00Z", used: 90),
+                      to: try codexFile(sessions, "rollout-z.jsonl"), modifiedAt: quotaNow.addingTimeInterval(-60))
     let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
     #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+/// 完整的额度行正好从末尾 4 MB 的第一个字节开始：前一个字节是换行，这一行要读到。
+@Test func codexReaderKeepsALineThatStartsExactlyAtTheTailWindow() async throws {
+    let home = try makeQuotaTestHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let record = codexRecord(at: "2026-12-14T05:00:00Z", used: 25)
+    let padding = String(repeating: "x", count: 4 * 1_024 * 1_024 - record.utf8.count - 2)
+    let file = try codexFile(home.appendingPathComponent(".codex/sessions"), "rollout-edge.jsonl")
+    try writeCodexLog("head\n\(record)\n\(padding)\n", to: file, modifiedAt: quotaNow)
+    let quota = try await AIQuotaReader(home: home).codex(now: quotaNow).get()
+    #expect(quota.windows.first?.remainingFraction == 0.75)
+}
+
+private func codexRecord(at time: String, used: Int, weeklyUsed: Double = 45) -> String {
+    codexLine(usedPercent: used)
+        .replacingOccurrences(of: "2026-12-14T05:59:03.512Z", with: time)
+        .replacingOccurrences(of: #""used_percent":45.0"#, with: #""used_percent":\#(weeklyUsed)"#)
+}
+
+private func codexFile(_ folder: URL, _ relative: String) throws -> URL {
+    let url = folder.appendingPathComponent(relative)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    return url
 }
