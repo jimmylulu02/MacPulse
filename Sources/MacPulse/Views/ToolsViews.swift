@@ -17,7 +17,7 @@ struct AIQuotaList: View {
                     providerSection(provider, now: context.date).panelCard()
                 }
                 HStack {
-                    Text(ai.lastRefresh.map { L("查询于 \(Fmt.time($0))", "Checked at \(Fmt.time($0))") } ?? "")
+                    Text(ai.lastRefresh.map { Self.checkedText($0, now: context.date) } ?? "")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -68,6 +68,12 @@ struct AIQuotaList: View {
                 Text(L("正在查询…", "Checking…")).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 「查询于 14:05」；不是今天查的（上次存下的结果）就带上日期。
+    static func checkedText(_ date: Date, now: Date) -> String {
+        let when = Calendar.current.isDate(date, inSameDayAs: now) ? Fmt.time(date) : "\(Fmt.date(date)) \(Fmt.time(date))"
+        return L("查询于 \(when)", "Checked at \(when)")
     }
 
     /// 显示的剩余比例：重置时间已经过了就按已重置（100%），不再显示旧的百分比。

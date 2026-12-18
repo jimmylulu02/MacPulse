@@ -46,6 +46,42 @@ final class AIQuotaModel {
         self.clock = clock
         geminiPlan = defaults?.string(forKey: "geminiPlan")
         geminiPlanCheckedAt = defaults?.object(forKey: "geminiPlanCheckedAt") as? Date
+        // 先显示上次查到的额度（像「天气」先显示上次的天气），打开页面时再在后台查新的
+        if let cached = Self.loadCache(from: defaults) {
+            results = cached.quotas.mapValues { .success($0) }
+            lastRefresh = cached.checkedAt
+        }
+    }
+
+    // MARK: 上次的结果
+
+    nonisolated private static let cacheKey = "aiQuotaCache"
+
+    struct Cache: Codable, Equatable {
+        var quotas: [AIProvider: AIQuota]
+        var checkedAt: Date
+    }
+
+    /// 读上次存下的额度。读不出来、内容不对（比例不在 0～1、来源对不上）的条目都丢掉。
+    nonisolated static func loadCache(from defaults: UserDefaults?) -> Cache? {
+        guard let data = defaults?.data(forKey: cacheKey),
+              var cache = try? JSONDecoder().decode(Cache.self, from: data) else { return nil }
+        cache.quotas = cache.quotas.filter { provider, quota in
+            quota.provider == provider && !quota.windows.isEmpty
+                && quota.windows.allSatisfy { $0.remainingFraction.isFinite && (0...1).contains($0.remainingFraction) }
+        }
+        return cache.quotas.isEmpty ? nil : cache
+    }
+
+    /// 存下现在成功拿到的额度；查失败的来源保留上次存的那份。
+    private func saveCache() {
+        guard let defaults else { return }
+        var quotas = Self.loadCache(from: defaults)?.quotas ?? [:]
+        for (provider, result) in results {
+            if case .success(let quota) = result { quotas[provider] = quota }
+        }
+        guard !quotas.isEmpty, let data = try? JSONEncoder().encode(Cache(quotas: quotas, checkedAt: lastRefresh ?? Date())) else { return }
+        defaults.set(data, forKey: Self.cacheKey)
     }
 
     /// 名字旁边显示的套餐；拿不到为 nil。
@@ -183,6 +219,7 @@ final class AIQuotaModel {
         results[provider] = result
         answeredAt[provider] = clock()
         lastRefresh = Date()
+        if case .success = result { saveCache() }
         if provider == .gemini {
             let requested = planRequested
             planRequested = false

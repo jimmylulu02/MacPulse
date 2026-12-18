@@ -287,3 +287,57 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     #expect(await model.waitUntilIdle(timeout: .seconds(10)))
     #expect(!model.isBusy && model.geminiPlan == nil)
 }
+
+/// 用户说过：每次点开 AI 额度，Claude 和 Gemini 要加载一会才出现。上次查到的额度存下来，重新打开 App 后立刻显示。
+@MainActor
+@Test func lastQuotasShowRightAwayAfterRelaunch() async throws {
+    let suite = "quota-cache-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let first = AIQuotaModel(fetch: { .success(quota($0)) }, defaults: defaults)
+    first.refreshIfNeeded()
+    await first.waitUntilIdle()
+
+    // 「重新打开」：新的模型，还没查询，就已经有结果
+    let gate = Gate()
+    let second = AIQuotaModel(fetch: { provider in
+        await gate.wait()
+        return provider == .claude ? .failure(.failed("timeout")) : .success(quota(provider))
+    }, defaults: defaults)
+    for provider in AIProvider.allCases {
+        guard case .success(let q)? = second.results[provider] else { Issue.record("no cached \(provider)"); continue }
+        #expect(q.provider == provider)
+    }
+    #expect(second.lastRefresh != nil)
+    // 打开页面时照样在后台查新的
+    second.refreshIfNeeded()
+    #expect(second.loading == Set(AIProvider.allCases))
+    gate.open()
+    await second.waitUntilIdle()
+
+    // 这次 Claude 查失败了：下次打开仍显示上次成功的那份
+    let third = AIQuotaModel(fetch: { .success(quota($0)) }, defaults: defaults)
+    guard case .success? = third.results[.claude] else { Issue.record("claude cache lost"); return }
+}
+
+/// 存的内容坏了、比例不对、来源对不上，都不显示。
+@Test func badQuotaCacheIsIgnored() throws {
+    let suite = "quota-cache-bad-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(Data("not json".utf8), forKey: "aiQuotaCache")
+    #expect(AIQuotaModel.loadCache(from: defaults) == nil)
+    let bad = AIQuota(provider: .gemini, windows: [QuotaWindow(kind: .weekly, remainingFraction: 7, resetsAt: nil)], asOf: Date(), plan: nil)
+    let cache = AIQuotaModel.Cache(quotas: [.gemini: bad, .codex: quota(.claude)], checkedAt: Date())
+    defaults.set(try JSONEncoder().encode(cache), forKey: "aiQuotaCache")
+    #expect(AIQuotaModel.loadCache(from: defaults) == nil)
+}
+
+/// 「查询于」：今天的只写时间，之前存下的带日期。
+@MainActor @Test func checkedTextShowsTheDateForOlderResults() {
+    let now = Date()
+    let earlier = now.addingTimeInterval(-3 * 86400)
+    #expect(AIQuotaList.checkedText(now, now: now).contains(Fmt.time(now)))
+    #expect(!AIQuotaList.checkedText(now, now: now).contains(Fmt.date(now)))
+    #expect(AIQuotaList.checkedText(earlier, now: now).contains(Fmt.date(earlier)))
+}
