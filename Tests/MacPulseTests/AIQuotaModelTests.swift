@@ -349,7 +349,8 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
         QuotaWindow(kind: .fiveHour, remainingFraction: 0.2, resetsAt: yesterday.addingTimeInterval(3600)),
         QuotaWindow(kind: .weekly, remainingFraction: 0.6, resetsAt: Date().addingTimeInterval(5 * 86400)),
     ], asOf: yesterday, plan: nil)
-    let entries: [AIProvider: AIQuotaModel.CacheEntry] = [.claude: .init(quota: old, checkedAt: yesterday)]
+    let entries: [AIProvider: AIQuotaModel.CacheEntry] = [.claude: .init(quota: old, checkedAt: yesterday),
+                                                           .gemini: .init(quota: quota(.gemini), checkedAt: yesterday)]
     defaults.set(try JSONEncoder().encode(entries), forKey: "aiQuotaCache")
 
     // Claude 这次查失败、Codex 查成功；Gemini 卸载了
@@ -360,6 +361,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
         case .gemini: return .failure(.notInstalled)
         }
     }, defaults: defaults)
+    #expect(model.results[.gemini] != nil)
     guard case .success(let shown)? = model.results[.claude] else { Issue.record("no cached claude"); return }
     #expect(shown.windows.map(\.kind) == [.weekly])
     #expect(model.cachedAt[.claude] == yesterday)
@@ -379,4 +381,18 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     #expect(AIQuotaList.checkedText(now, now: now).contains(Fmt.time(now)))
     #expect(!AIQuotaList.checkedText(now, now: now).contains(Fmt.date(now)))
     #expect(AIQuotaList.checkedText(earlier, now: now).contains(Fmt.date(earlier)))
+}
+
+/// 审查退回过：App 一直开着，存下的窗口在启动之后才过了重置时间，也不能显示成剩 100%。
+@MainActor @Test func cachedWindowsThatExpireLaterAreHidden() {
+    let now = Date()
+    let q = AIQuota(provider: .claude, windows: [
+        QuotaWindow(kind: .fiveHour, remainingFraction: 0.2, resetsAt: now.addingTimeInterval(-60)),
+        QuotaWindow(kind: .weekly, remainingFraction: 0.6, resetsAt: now.addingTimeInterval(3600)),
+    ], asOf: now, plan: nil)
+    #expect(AIQuotaList.windowsShown(q, cached: true, now: now).map(\.kind) == [.weekly])
+    // 刚查到的数据照旧：重置时间过了按已重置显示，并会自动补查
+    #expect(AIQuotaList.windowsShown(q, cached: false, now: now).count == 2)
+    let allExpired = AIQuota(provider: .claude, windows: [q.windows[0]], asOf: now, plan: nil)
+    #expect(AIQuotaList.windowsShown(allExpired, cached: true, now: now).isEmpty)
 }

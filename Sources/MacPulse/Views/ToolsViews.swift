@@ -50,14 +50,16 @@ struct AIQuotaList: View {
                 Spacer()
                 if ai.loading.contains(provider) { ProgressView().controlSize(.mini) }
             }
+            let cached = ai.cachedAt[provider]
             switch ai.results[provider] {
-            case .success(let q)?:
-                ForEach(q.windows, id: \.kind) { window in
+            case .success(let q)? where !Self.windowsShown(q, cached: cached != nil, now: now).isEmpty:
+                ForEach(Self.windowsShown(q, cached: cached != nil, now: now), id: \.kind) { window in
                     windowRow(window, now: now)
                 }
-                if let cached = ai.cachedAt[provider], provider != .codex {
-                    // 还在查新的，先显示上次存下的：注明是多久以前的
-                    Text(L("\(Fmt.relative(cached))的数据", "As of \(Fmt.relative(cached).lowercased())"))
+                if let cached, provider != .codex {
+                    // 还在查新的，先显示上次存下的：注明是多久以前的（时钟偏差时不会写成「之后」）
+                    let ago = Fmt.relative(min(cached, now))
+                    Text(L("\(ago)的数据", "As of \(ago.lowercased())"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if provider == .codex {
@@ -69,10 +71,18 @@ struct AIQuotaList: View {
                 Label(AIQuotaModel.message(for: error, provider: provider), systemImage: Tone.neutral.symbol)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            case nil:
+            case nil, .success?:
+                // 还没有结果，或存下的窗口都已过了重置时间：等新的
                 Text(L("正在查询…", "Checking…")).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 要显示的窗口。显示的是上次存下的数据时，已经过了重置时间的窗口不显示：
+    /// 不知道重置后又用了多少，不能显示成剩 100%（App 一直开着、重置时间在启动之后才过也一样）。
+    static func windowsShown(_ quota: AIQuota, cached: Bool, now: Date) -> [QuotaWindow] {
+        guard cached else { return quota.windows }
+        return quota.windows.filter { ($0.resetsAt ?? .distantFuture) > now }
     }
 
     /// 「查询于 14:05」；不是今天查的（上次存下的结果）就带上日期。

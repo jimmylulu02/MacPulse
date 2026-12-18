@@ -200,6 +200,7 @@ final class AIQuotaModel {
     /// 测试和截图用：直接放入结果，不去查询。
     func setResults(_ values: [AIProvider: Result<AIQuota, AIQuotaError>], at date: Date) {
         results = values
+        cachedAt = [:]
         lastRefresh = date
     }
 
