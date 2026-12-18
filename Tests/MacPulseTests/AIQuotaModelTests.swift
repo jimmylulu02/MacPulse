@@ -326,11 +326,50 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set(Data("not json".utf8), forKey: "aiQuotaCache")
-    #expect(AIQuotaModel.loadCache(from: defaults) == nil)
+    #expect(AIQuotaModel.loadCache(from: defaults, now: Date()).isEmpty)
     let bad = AIQuota(provider: .gemini, windows: [QuotaWindow(kind: .weekly, remainingFraction: 7, resetsAt: nil)], asOf: Date(), plan: nil)
-    let cache = AIQuotaModel.Cache(quotas: [.gemini: bad, .codex: quota(.claude)], checkedAt: Date())
-    defaults.set(try JSONEncoder().encode(cache), forKey: "aiQuotaCache")
-    #expect(AIQuotaModel.loadCache(from: defaults) == nil)
+    let entries: [AIProvider: AIQuotaModel.CacheEntry] = [
+        .gemini: .init(quota: bad, checkedAt: Date()),
+        .codex: .init(quota: quota(.claude), checkedAt: Date()),
+        .claude: .init(quota: quota(.claude), checkedAt: Date().addingTimeInterval(86400)),
+    ]
+    defaults.set(try JSONEncoder().encode(entries), forKey: "aiQuotaCache")
+    #expect(AIQuotaModel.loadCache(from: defaults, now: Date()).isEmpty)
+}
+
+/// 审查退回过：存下的窗口已经过了重置时间，不能显示成剩 100%（重置后可能又用了），直接不显示；
+/// 每家记自己的查询时间，别家查成功不会把它「刷新」成今天的。
+@MainActor
+@Test func cachedQuotasKeepTheirOwnTimeAndHideExpiredWindows() async throws {
+    let suite = "quota-cache-time-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let yesterday = Date().addingTimeInterval(-86400)
+    let old = AIQuota(provider: .claude, windows: [
+        QuotaWindow(kind: .fiveHour, remainingFraction: 0.2, resetsAt: yesterday.addingTimeInterval(3600)),
+        QuotaWindow(kind: .weekly, remainingFraction: 0.6, resetsAt: Date().addingTimeInterval(5 * 86400)),
+    ], asOf: yesterday, plan: nil)
+    let entries: [AIProvider: AIQuotaModel.CacheEntry] = [.claude: .init(quota: old, checkedAt: yesterday)]
+    defaults.set(try JSONEncoder().encode(entries), forKey: "aiQuotaCache")
+
+    // Claude 这次查失败、Codex 查成功；Gemini 卸载了
+    let model = AIQuotaModel(fetch: { provider in
+        switch provider {
+        case .claude: return .failure(.failed("timeout"))
+        case .codex: return .success(quota(.codex))
+        case .gemini: return .failure(.notInstalled)
+        }
+    }, defaults: defaults)
+    guard case .success(let shown)? = model.results[.claude] else { Issue.record("no cached claude"); return }
+    #expect(shown.windows.map(\.kind) == [.weekly])
+    #expect(model.cachedAt[.claude] == yesterday)
+    model.refreshIfNeeded()
+    await model.waitUntilIdle()
+    #expect(model.cachedAt.isEmpty)
+    let saved = AIQuotaModel.loadCache(from: defaults, now: Date())
+    #expect(saved[.claude]?.checkedAt == yesterday)
+    #expect(saved[.codex] != nil)
+    #expect(saved[.gemini] == nil)
 }
 
 /// 「查询于」：今天的只写时间，之前存下的带日期。

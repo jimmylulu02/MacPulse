@@ -55,6 +55,11 @@ struct AIQuotaList: View {
                 ForEach(q.windows, id: \.kind) { window in
                     windowRow(window, now: now)
                 }
+                if let cached = ai.cachedAt[provider], provider != .codex {
+                    // 还在查新的，先显示上次存下的：注明是多久以前的
+                    Text(L("\(Fmt.relative(cached))的数据", "As of \(Fmt.relative(cached).lowercased())"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if provider == .codex {
                     // Codex 的数据是它最后一次请求时记下的
                     Text(L("数据来自 Codex 最近一次使用（\(Fmt.relative(q.asOf))）", "From Codex’s last request (\(Fmt.relative(q.asOf)))"))

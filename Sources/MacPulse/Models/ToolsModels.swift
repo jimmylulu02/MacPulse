@@ -47,40 +47,51 @@ final class AIQuotaModel {
         geminiPlan = defaults?.string(forKey: "geminiPlan")
         geminiPlanCheckedAt = defaults?.object(forKey: "geminiPlanCheckedAt") as? Date
         // 先显示上次查到的额度（像「天气」先显示上次的天气），打开页面时再在后台查新的
-        if let cached = Self.loadCache(from: defaults) {
-            results = cached.quotas.mapValues { .success($0) }
-            lastRefresh = cached.checkedAt
-        }
+        let cached = Self.loadCache(from: defaults, now: Date())
+        results = cached.mapValues { .success($0.quota) }
+        cachedAt = cached.mapValues(\.checkedAt)
+        lastRefresh = cached.values.map(\.checkedAt).max()
     }
 
     // MARK: 上次的结果
 
     nonisolated private static let cacheKey = "aiQuotaCache"
 
-    struct Cache: Codable, Equatable {
-        var quotas: [AIProvider: AIQuota]
+    /// 每家各自存：额度和它自己查到的时间（不和别家混在一起）。
+    struct CacheEntry: Codable, Equatable {
+        var quota: AIQuota
         var checkedAt: Date
     }
 
-    /// 读上次存下的额度。读不出来、内容不对（比例不在 0～1、来源对不上）的条目都丢掉。
-    nonisolated static func loadCache(from defaults: UserDefaults?) -> Cache? {
+    /// 正在显示的是上次存下的数据（还没查到新的）：来源 → 那份数据查到的时间。
+    private(set) var cachedAt: [AIProvider: Date] = [:]
+
+    /// 读上次存下的额度。读不出来、内容不对（比例不在 0～1、来源对不上、时间在将来）的条目丢掉；
+    /// 已经过了重置时间的窗口也不显示：不知道重置后又用了多少，不能当成剩 100%。
+    nonisolated static func loadCache(from defaults: UserDefaults?, now: Date) -> [AIProvider: CacheEntry] {
         guard let data = defaults?.data(forKey: cacheKey),
-              var cache = try? JSONDecoder().decode(Cache.self, from: data) else { return nil }
-        cache.quotas = cache.quotas.filter { provider, quota in
-            quota.provider == provider && !quota.windows.isEmpty
-                && quota.windows.allSatisfy { $0.remainingFraction.isFinite && (0...1).contains($0.remainingFraction) }
+              let entries = try? JSONDecoder().decode([AIProvider: CacheEntry].self, from: data) else { return [:] }
+        var valid: [AIProvider: CacheEntry] = [:]
+        for (provider, var entry) in entries
+        where entry.quota.provider == provider && entry.checkedAt <= now.addingTimeInterval(300) {
+            guard entry.quota.windows.allSatisfy({ $0.remainingFraction.isFinite && (0...1).contains($0.remainingFraction) })
+            else { continue }
+            entry.quota.windows.removeAll { ($0.resetsAt ?? .distantFuture) <= now }
+            if !entry.quota.windows.isEmpty { valid[provider] = entry }
         }
-        return cache.quotas.isEmpty ? nil : cache
+        return valid
     }
 
-    /// 存下现在成功拿到的额度；查失败的来源保留上次存的那份。
-    private func saveCache() {
+    /// 查到新结果后更新存档：成功就换成这次的；没装（卸载了）就删掉；其他失败保留上次那份。
+    private func updateCache(_ provider: AIProvider, with result: Result<AIQuota, AIQuotaError>, at date: Date) {
         guard let defaults else { return }
-        var quotas = Self.loadCache(from: defaults)?.quotas ?? [:]
-        for (provider, result) in results {
-            if case .success(let quota) = result { quotas[provider] = quota }
+        var entries = Self.loadCache(from: defaults, now: date)
+        switch result {
+        case .success(let quota): entries[provider] = CacheEntry(quota: quota, checkedAt: date)
+        case .failure(.notInstalled): entries[provider] = nil
+        case .failure: return
         }
-        guard !quotas.isEmpty, let data = try? JSONEncoder().encode(Cache(quotas: quotas, checkedAt: lastRefresh ?? Date())) else { return }
+        guard let data = try? JSONEncoder().encode(entries) else { return }
         defaults.set(data, forKey: Self.cacheKey)
     }
 
@@ -216,10 +227,12 @@ final class AIQuotaModel {
         tasks[provider] = nil
         // 被取消的查询（例如 App 退出）不算结果，保留原来显示的内容
         guard !cancelled else { return }
+        let now = Date()
         results[provider] = result
+        cachedAt[provider] = nil
         answeredAt[provider] = clock()
-        lastRefresh = Date()
-        if case .success = result { saveCache() }
+        lastRefresh = now
+        updateCache(provider, with: result, at: now)
         if provider == .gemini {
             let requested = planRequested
             planRequested = false
