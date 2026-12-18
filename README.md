@@ -28,3 +28,7 @@ open build/MacPulse.app
 在 MacPulse 的「设置 › 反馈」或「帮助」菜单里点一下就能提交，也可以直接到 [Issues](https://github.com/KingJamesGoat23/MacPulse/issues/new/choose)。
 
 Use Settings › Feedback or the Help menu in MacPulse, or open an [issue](https://github.com/KingJamesGoat23/MacPulse/issues/new/choose).
+
+## 许可证 / License
+
+MIT
