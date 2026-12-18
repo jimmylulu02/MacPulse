@@ -364,6 +364,15 @@ private struct GeneralSettings: View {
                     Text(loginError).font(.callout).foregroundStyle(.red)
                 }
             }
+
+            Section(L("反馈", "Feedback")) {
+                LabeledContent(L("报告问题", "Report a Problem")) {
+                    Link(L("在 GitHub 上报告…", "Report on GitHub…"), destination: Feedback.bugReportURL())
+                }
+                LabeledContent(L("建议新功能", "Suggest a Feature")) {
+                    Link(L("在 GitHub 上建议…", "Suggest on GitHub…"), destination: Feedback.featureRequestURL())
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear { launchAtLogin = SMAppService.mainApp.status == .enabled }

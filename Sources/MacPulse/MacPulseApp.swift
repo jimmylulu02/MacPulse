@@ -147,6 +147,13 @@ struct AppCommands: Commands {
             Button(L("主窗口", "Main Window")) { openWindow(id: "main") }
                 .keyboardShortcut("0", modifiers: .command)
         }
+        // 没有帮助手册：帮助菜单放反馈入口（和系统自带应用的「发送反馈」一样的位置）
+        CommandGroup(replacing: .help) {
+            Link(L("报告问题…", "Report a Problem…"), destination: Feedback.bugReportURL())
+            Link(L("建议新功能…", "Suggest a Feature…"), destination: Feedback.featureRequestURL())
+            Divider()
+            Link(L("在 GitHub 上查看反馈", "View Feedback on GitHub"), destination: Feedback.allIssuesURL)
+        }
     }
 }
 
