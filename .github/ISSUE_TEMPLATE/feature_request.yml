@@ -1,0 +1,14 @@
+name: 建议新功能 / Suggest a Feature
+description: 想让 MacPulse 多做点什么 / Something you'd like MacPulse to do
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想要的功能 / The feature
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 用在什么时候 / When would you use it

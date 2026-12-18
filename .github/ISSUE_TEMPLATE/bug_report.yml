@@ -1,0 +1,40 @@
+name: 报告问题 / Report a Problem
+description: MacPulse 出错、卡住或显示不对 / Something is broken, stuck or wrong
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么 / What happened
+      placeholder: 例如：点了「扫描」后一直转圈 / e.g. Scan keeps spinning
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你希望它怎样 / What you expected
+  - type: input
+    id: app-version
+    attributes:
+      label: MacPulse 版本 / MacPulse version
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS 版本 / macOS version
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图 / Screenshots
+      description: 可以直接拖进来。请先遮住个人信息 / Drag images here. Hide personal info first.
