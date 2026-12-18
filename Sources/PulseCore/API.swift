@@ -703,7 +703,7 @@ public enum MaintenanceRunner {
 // MARK: - AI 额度
 
 /// 显示额度的 AI 工具。
-public enum AIProvider: String, Sendable, CaseIterable, Identifiable {
+public enum AIProvider: String, Sendable, CaseIterable, Identifiable, Codable {
     case claude, codex, gemini
     public var id: String { rawValue }
     public var displayName: String {
@@ -715,12 +715,12 @@ public enum AIProvider: String, Sendable, CaseIterable, Identifiable {
     }
 }
 
-public enum QuotaWindowKind: String, Sendable {
+public enum QuotaWindowKind: String, Sendable, Codable {
     case fiveHour, weekly
 }
 
 /// 一个额度窗口（5 小时或每周）。
-public struct QuotaWindow: Sendable, Equatable {
+public struct QuotaWindow: Sendable, Equatable, Codable {
     public var kind: QuotaWindowKind
     /// 剩余比例 0...1。重置时间已过时按已重置处理（1）。
     public var remainingFraction: Double
@@ -732,7 +732,7 @@ public struct QuotaWindow: Sendable, Equatable {
     }
 }
 
-public struct AIQuota: Sendable, Equatable {
+public struct AIQuota: Sendable, Equatable, Codable {
     public var provider: AIProvider
     /// 先 5 小时、后每周；拿不到的窗口不放。
     public var windows: [QuotaWindow]
