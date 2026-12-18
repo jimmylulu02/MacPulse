@@ -2,7 +2,7 @@ import Foundation
 
 /// 反馈走 GitHub Issues：报告问题和建议新功能各有一个表单（.github/ISSUE_TEMPLATE）。
 enum Feedback {
-    static let repository = "https://github.com/KingJamesGoat23/MacPulse"
+    static let repository = "https://github.com/jimmylulu02/MacPulse"
 
     /// 报告问题：把应用版本和 macOS 版本先填好，用户不用自己去查。
     static func bugReportURL(appVersion: String = Feedback.appVersion,

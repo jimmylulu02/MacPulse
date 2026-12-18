@@ -8,11 +8,11 @@ private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().d
 @Test func feedbackLinksOpenTheRightIssueForms() throws {
     let bug = Feedback.bugReportURL(appVersion: "1.0 (1)", systemVersion: "26.2.1")
     let parts = try #require(URLComponents(url: bug, resolvingAgainstBaseURL: false))
-    #expect(bug.absoluteString.hasPrefix("https://github.com/KingJamesGoat23/MacPulse/issues/new?"))
+    #expect(bug.absoluteString.hasPrefix("https://github.com/jimmylulu02/MacPulse/issues/new?"))
     let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     #expect(query == ["template": "bug_report.yml", "app-version": "1.0 (1)", "macos-version": "26.2.1"])
     #expect(Feedback.featureRequestURL().absoluteString
-            == "https://github.com/KingJamesGoat23/MacPulse/issues/new?template=feature_request.yml")
+            == "https://github.com/jimmylulu02/MacPulse/issues/new?template=feature_request.yml")
 }
 
 /// 链接里的模板名和预填字段必须真的存在，否则 GitHub 打开的是空白表单。
