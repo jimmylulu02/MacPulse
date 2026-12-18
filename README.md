@@ -1,6 +1,6 @@
 # MacPulse
 
-**English** · [中文](#中文)
+**English** · [中文](#zh)
 
 A menu bar utility for macOS: watch system load, free up space and manage apps. Chinese and English, switchable in Settings.
 
@@ -30,6 +30,8 @@ Use Settings › Feedback or the Help menu in MacPulse, or open an [issue](https
 MIT
 
 ---
+
+<a id="zh"></a>
 
 ## 中文
 
