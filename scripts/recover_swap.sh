@@ -48,7 +48,8 @@ elif [ -e "./$DSYM_OLD" ]; then
 fi
 
 # 两样都在时 UUID 必须一样
-uuids() { dwarfdump --uuid "$@" 2>/dev/null | awk '{print $2}' | sort | tr '\n' ' '; }
+# 读不出来（文件坏了）当作对不上：下面会删掉那份 dSYM，不让 set -e 在这里把整个打包停掉
+uuids() { { dwarfdump --uuid "$@" 2>/dev/null || true; } | awk '{print $2}' | sort | tr '\n' ' '; }
 if [ -d "./$DSYM" ]; then
   APP_UUID=""
   if [ -f "./$APP/Contents/MacOS/MacPulseUI" ]; then APP_UUID="$(uuids "./$APP/Contents/MacOS/MacPulseUI")"; fi

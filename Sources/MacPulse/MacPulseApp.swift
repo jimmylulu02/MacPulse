@@ -10,6 +10,12 @@ enum MacPulseMain {
         if AgentLink.isSplit {
             // 先读 agent 从管道交来的密钥和历史读数，再开始启动
             AgentLink.readHandoff()
+            // 交接没读到（例如还在跑的旧版 agent 用旧格式拉起了新装的界面）：没有密钥既收不到也发不出消息，
+            // 留着只会成一个没有图标、退不掉的进程。直接退出；旧 agent 看到界面退出，用户重新打开 MacPulse 就是新版
+            guard AgentLink.handoff != nil else {
+                FileHandle.standardError.write(Data("MacPulse: agent handoff missing or from another version\n".utf8))
+                exit(0)
+            }
             // 崩溃时留下签过名的 ui.crash：agent 看到它才当作崩溃（自己留着），没有它就当作被强制退出（一起退出）
             AgentLink.installUICrashMarker()
             AppModel.primeSampler(AppModel.shared.monitor)

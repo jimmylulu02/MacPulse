@@ -607,8 +607,8 @@ final class UninstallerModel {
     /// - 现在还装着同 id 的另一份拷贝、点「卸载」时又没显示过提醒：一项都不删。
     /// - 扫描时没记下身份、文件已经不在了、换成了别的东西：不删。只有一种例外：删的这一刻这个应用（按 bundle id）
     ///   没在运行（appNotRunning；不管是 MacPulse 请它退出的，还是用户选好之后自己退出的）。应用退出时会改写自己的
-    ///   偏好设置之类的普通文件（大小、修改时间，原子写入时连 inode 都会变）；同一个卷上、同一个路径上还是普通文件的，
-    ///   按现在的样子删（这里记下现在的身份，删的时候再核对一次）。目录换过了、成了符号链接、类型变了的照样不删。
+    ///   偏好设置之类的普通文件（大小、修改时间，原子写入时连 inode 都会变）；同一个卷上、同一个路径上还是普通文件、
+    ///   而且是同一个 inode 或比扫描时新的（从别处挪来的旧文件不算），按现在的样子删（这里记下现在的身份，删的时候再核对一次）。目录换过了、成了符号链接、类型变了的照样不删。
     nonisolated static func leftoverRemovalPlan(_ urls: [URL], scanned: [String: FileIdentity], app: InstalledApp, appPath: String,
                                                 installed: [InstalledIdentifier], sharedWarningAcknowledged: Bool, appNotRunning: Bool,
                                                 identityOf: (URL) -> FileIdentity? = FileIdentity.of)
@@ -633,8 +633,12 @@ final class UninstallerModel {
                 continue
             }
             let regular = UInt16(S_IFREG)
-            let rewrittenByApp = appNotRunning
-                && scanned[url.path].map { $0.type == regular && now.type == regular && $0.device == now.device } == true
+            // 应用改写的一定比扫描时新：同一个 inode（原地写），或者修改时间比扫描时记下的晚（原子写入换了 inode）。
+            // 从别处挪过来的旧文件（mv 保留原来的修改时间）不算
+            let rewrittenByApp = appNotRunning && scanned[url.path].map { then in
+                then.type == regular && now.type == regular && then.device == now.device
+                    && (then.inode == now.inode || Self.isNewer(now, than: then))
+            } == true
             guard let then = scanned[url.path], then == now || rewrittenByApp else {
                 refused.append(RemovalFailure(url: url, reason: L("文件在扫描后已更改，请重新扫描", "The file changed after the scan. Scan again.")))
                 continue
@@ -643,6 +647,12 @@ final class UninstallerModel {
             expected[url.path] = now
         }
         return (keep, expected, refused)
+    }
+
+    nonisolated static func isNewer(_ now: FileIdentity, than then: FileIdentity) -> Bool {
+        guard let ns = now.modifiedSeconds, let nn = now.modifiedNanoseconds,
+              let ts = then.modifiedSeconds, let tn = then.modifiedNanoseconds else { return false }
+        return (ns, nn) > (ts, tn)
     }
 
     /// 先把应用本体移到废纸篓；本体成功了才处理残留，免得应用还在、设置却没了。

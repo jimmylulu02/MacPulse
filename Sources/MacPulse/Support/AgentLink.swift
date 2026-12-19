@@ -755,7 +755,14 @@ final class AgentBridge {
         guard pid == agentPID else { return }
         agentWatch?.cancel()
         agentWatch = nil
-        guard !terminating, !exitingForIdle, let key, let path = AgentLink.agentExecutable else { return }
+        guard !terminating, !exitingForIdle else { return }
+        // 核对不了 agent 留下的标记（没有密钥、找不到 agent 程序）：拆开运行的界面不能比 agent 活得久，一起退出
+        guard let key, let path = AgentLink.agentExecutable else {
+            AgentLink.timing("agent gone and its markers cannot be checked: quitting too")
+            terminating = true
+            NSApp.terminate(nil)
+            return
+        }
         // 用户让 agent 退出的（它留下了签过名的标记）：不拉回来，界面也一起退出（它发来的 quit 这时已经核对不了）
         if AgentLink.agentQuitOnPurpose(pid: pid, key: key) {
             AgentLink.timing("agent quit on purpose: quitting too")

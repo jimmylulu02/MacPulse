@@ -1040,8 +1040,11 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     NSString *path = PathOfPid(pid);
     if (getppid() != pid || d.length != 4 + 2 * KEY_BYTES || memcmp(d.bytes, "MPA2", 4) != 0
         || !path || ![path isEqualToString:_uiPath]) {
-        NSLog(@"MacPulse: ignoring an invalid --adopt-ui request");
-        return;
+        // 这个 agent 只是为那个界面拉起来的（没有初始窗口）：界面已经不在了（例如刚被强制退出）或请求不对，
+        // 留下来就成了没人要的进程，直接退出（单实例锁跟着释放）
+        NSLog(@"MacPulse: invalid --adopt-ui request, quitting");
+        [self removeSessionFiles];
+        exit(0);
     }
     memcpy(_key, (const char *)d.bytes + 4, KEY_BYTES);
     memcpy(_skey, (const char *)d.bytes + 4 + KEY_BYTES, KEY_BYTES);

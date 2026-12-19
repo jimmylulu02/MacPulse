@@ -396,9 +396,11 @@ public enum Cleaner {
     /// 逐个删除；被 refusalReason 拒绝的进 failures，不删。
     /// 每次调用把结果追加写入 ~/Library/Logs/MacPulse/removals.log（时间、模式、路径、大小、成败）。
     /// 日志超过 1 MiB 时整份压缩存成同目录的 removals-<时间>.log.gz 再接着记，旧记录不删。
+    /// stillValid：调用方的最后核对（例如扫描时记下的文件身份），在算完大小之后、紧挨着删除之前调用；返回 false 的不删。
     public static func remove(_ urls: [URL], mode: RemovalMode,
-                              home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> RemovalResult {
-        CleanerImplementation.remove(urls, mode: mode, home: home)
+                              home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                              stillValid: (@Sendable (URL) -> Bool)? = nil) async -> RemovalResult {
+        CleanerImplementation.remove(urls, mode: mode, home: home, stillValid: stillValid)
     }
 }
 

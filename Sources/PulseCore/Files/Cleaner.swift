@@ -105,7 +105,18 @@ enum CleanerImplementation {
         })
     }
 
-    static func remove(_ urls: [URL], mode: RemovalMode, home: URL) -> RemovalResult {
+    /// 测试用：算完大小、删除之前调用（模拟「算大小的这段时间里这个位置被换掉」）。
+    nonisolated(unsafe) static var afterSizingForTesting: ((URL) -> Void)?
+
+    /// 这个路径本身（不跟随符号链接）的卷 + inode + 类型。
+    private static func entryIdentity(_ url: URL) -> (UInt64, UInt64, UInt16)? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return nil }
+        return (UInt64(bitPattern: Int64(st.st_dev)), UInt64(st.st_ino), UInt16(st.st_mode) & UInt16(S_IFMT))
+    }
+
+    static func remove(_ urls: [URL], mode: RemovalMode, home: URL,
+                       stillValid: (@Sendable (URL) -> Bool)? = nil) -> RemovalResult {
         removalLock.withLock {
             let canonicalHome = FileTree.resolvedURL(home)
             let applications = FileTree.resolvedURL(URL(fileURLWithPath: "/Applications"))
@@ -122,7 +133,9 @@ enum CleanerImplementation {
                     continue
                 }
 
+                let identity = entryIdentity(entry)
                 let bytes = FileTree.allocatedSize(at: entry)
+                afterSizingForTesting?(entry)
                 do {
                     // Size calculation can take time. Check the deletion path again immediately before use.
                     guard FileTree.entryURL(url).path == entry.path else {
@@ -131,6 +144,13 @@ enum CleanerImplementation {
                     if let reason = refusalReason(forEntry: entry, home: canonicalHome, applications: applications) {
                         throw RemovalError(reason: reason)
                     }
+                    // 算大小期间同一个路径上换成了别的东西（卷、inode、类型任何一样不同）：不删
+                    let changed = tr("文件在扫描后已更改，请重新扫描", "The file changed after the scan. Scan again.")
+                    guard let identity, let current = entryIdentity(entry), current == identity else {
+                        throw RemovalError(reason: changed)
+                    }
+                    // 调用方的核对（例如扫描时记下的身份）放在最后、紧挨着删
+                    if let stillValid, !stillValid(url) { throw RemovalError(reason: changed) }
                     switch mode {
                     case .moveToTrash:
                         try FileManager.default.trashItem(at: entry, resultingItemURL: nil)
