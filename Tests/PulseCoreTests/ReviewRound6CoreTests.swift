@@ -76,8 +76,8 @@ private func writePlist(_ value: [String: Any], to url: URL) throws {
     let source = try String(contentsOf: root.appendingPathComponent("Sources/PulseCore/Operations/LaunchItems.swift"), encoding: .utf8)
     let start = try #require(source.range(of: "static func removeUserAgent(_ item: LaunchItem) async throws {"))
     let body = source[start.upperBound...].prefix(4000)
-    // 一开始核对一次，移到废纸篓之前（等 launchctl 期间可能被换掉）再核对一次
-    #expect(body.components(separatedBy: "contentStillMatches(item)").count - 1 == 2)
+    // 一开始核对一次，移到废纸篓之前（等 launchctl 期间可能被换掉）再核对一次，Cleaner 里紧挨着删之前再核对一次
+    #expect(body.components(separatedBy: "contentStillMatches(item)").count - 1 == 3)
     let last = try #require(body.range(of: "identity(of: item.plistURL) == before, contentStillMatches(item)"))
     let remove = try #require(body.range(of: "Cleaner.remove([item.plistURL]"))
     #expect(last.lowerBound < remove.lowerBound)

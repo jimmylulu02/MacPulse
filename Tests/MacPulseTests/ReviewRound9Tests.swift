@@ -117,3 +117,15 @@ private func tempDir(_ name: String) throws -> URL {
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("MacPulse.app.dSYM").path))
     #expect(FileManager.default.fileExists(atPath: macos.appendingPathComponent("MacPulseUI").path))
 }
+
+/// 每个删除入口都在 Cleaner 里、紧挨着删之前再核对一次：卸载的应用包（bundle id 和 inode）、启动项（身份和内容）。
+@Test func everyRemovalPathChecksRightBeforeRemoval() throws {
+    let uninstall = try source("Sources/MacPulse/Models/FeatureModels.swift")
+    #expect(uninstall.contains("await Cleaner.remove([appURL], mode: .moveToTrash, stillValid: { url in"))
+    #expect(!uninstall.contains("await Cleaner.remove([appURL], mode: .moveToTrash) }"))
+    let launch = try source("Sources/PulseCore/Operations/LaunchItems.swift")
+    #expect(launch.contains("Cleaner.remove([item.plistURL], mode: .moveToTrash, stillValid: { url in"))
+    #expect(launch.contains("identity(of: url) == before && contentStillMatches(item)"))
+    let recover = try source("scripts/recover_swap.sh")
+    #expect(recover.contains("if out=\"$(dwarfdump --uuid \"$@\" 2>/dev/null)\"; then"))
+}

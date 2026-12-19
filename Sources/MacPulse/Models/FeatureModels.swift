@@ -667,7 +667,14 @@ final class UninstallerModel {
             lastRemovedAppName = app.name
             return
         }
-        let first = await Task.detached(priority: .userInitiated) { await Cleaner.remove([appURL], mode: .moveToTrash) }.value
+        // 紧挨着移到废纸篓之前再核对一次应用包没被换掉（Cleaner 可能要等别的清理做完才轮到这里）
+        let bundleIdentity = appIdentities[appURL.path]
+        let bundleID = app.bundleIdentifier
+        let first = await Task.detached(priority: .userInitiated) {
+            await Cleaner.remove([appURL], mode: .moveToTrash, stillValid: { url in
+                bundleIdentity.map { Self.bundleStillMatches(url, expected: $0, bundleIdentifier: bundleID) } ?? false
+            })
+        }.value
         var result = first
         let appRemoved = first.removed.contains { $0.path == appURL.path }
         if appRemoved, !job.leftoverURLs.isEmpty {

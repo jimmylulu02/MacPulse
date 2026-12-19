@@ -86,7 +86,10 @@ enum LaunchItems {
               canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
               identity(of: item.plistURL) == before, contentStillMatches(item)
         else { throw RemovalError.changed }
-        let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
+        // Cleaner 可能要等别的清理做完才轮到这里：紧挨着删之前再核对一次文件身份和内容
+        let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash, stillValid: { url in
+            identity(of: url) == before && contentStillMatches(item)
+        })
         if let failure = result.failures.first {
             throw RemovalError.failed(failure.reason)
         }

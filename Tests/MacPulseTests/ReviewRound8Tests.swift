@@ -428,8 +428,8 @@ private func identity(_ inode: UInt64, regular: Bool = false) -> FileIdentity {
 
     // 卸载时紧挨着删残留之前现查（应用本体移走之后、核对计划之前）
     let feature = try source("Sources/MacPulse/Models/FeatureModels.swift")
-    let uninstall = try body(of: "private func uninstall(_ job: PendingUninstall, appWasQuit: Bool) async {", in: feature, length: 2600)
-    let moved = try #require(uninstall.range(of: "Cleaner.remove([appURL], mode: .moveToTrash)"))
+    let uninstall = try body(of: "private func uninstall(_ job: PendingUninstall, appWasQuit: Bool) async {", in: feature, length: 3400)
+    let moved = try #require(uninstall.range(of: "Cleaner.remove([appURL], mode: .moveToTrash, stillValid:"))
     let check = try #require(uninstall.range(of: "let notRunning = targetNotRunning(app, quitByUs: appWasQuit)"))
     let remove = try #require(uninstall.range(of: "FileIdentity.verifiedRemove(plan.keep, expected: plan.expected, mode: .moveToTrash)"))
     #expect(moved.lowerBound < check.lowerBound && check.lowerBound < remove.lowerBound)

@@ -49,7 +49,11 @@ fi
 
 # 两样都在时 UUID 必须一样
 # 读不出来（文件坏了）当作对不上：下面会删掉那份 dSYM，不让 set -e 在这里把整个打包停掉
-uuids() { { dwarfdump --uuid "$@" 2>/dev/null || true; } | awk '{print $2}' | sort | tr '\n' ' '; }
+# 只认 dwarfdump 整个成功时的输出：坏了一部分的文件可能先打出几行 UUID 再失败
+uuids() {
+  local out
+  if out="$(dwarfdump --uuid "$@" 2>/dev/null)"; then printf '%s\n' "$out" | awk '{print $2}' | sort | tr '\n' ' '; fi
+}
 if [ -d "./$DSYM" ]; then
   APP_UUID=""
   if [ -f "./$APP/Contents/MacOS/MacPulseUI" ]; then APP_UUID="$(uuids "./$APP/Contents/MacOS/MacPulseUI")"; fi
