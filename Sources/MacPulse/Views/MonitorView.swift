@@ -248,8 +248,8 @@ struct MonitorView: View {
                         .menuIndicator(.hidden)
                         .frame(width: 28)
                         .accessibilityLabel(L("\(p.name) 的操作", "Actions for \(p.name)"))
-                        // 自己也不能从这里结束
-                        .disabled(p.pid == getpid() || p.user != NSUserName() || ProcessControl.isCritical(executablePath: p.executablePath, name: p.name))
+                        // 自己（界面进程和菜单栏的 agent）也不能从这里结束
+                        .disabled(p.pid == getpid() || p.pid == AgentLink.currentAgentPID || p.user != NSUserName() || ProcessControl.isCritical(executablePath: p.executablePath, name: p.name))
                     }
                 }
             }

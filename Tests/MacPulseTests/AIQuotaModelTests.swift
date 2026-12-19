@@ -219,9 +219,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
 
 @MainActor
 @Test func geminiPlanIsRememberedAndRarelyAskedFor() async throws {
-    let suite = "plan-test-" + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = MemoryDefaults()
     let log = PlanLog(["Pro", nil, "Ultra", "Free"])
     func make() -> AIQuotaModel {
         AIQuotaModel(fetch: { .success(quota($0)) }, fetchGeminiPlan: { await log.next() }, defaults: defaults)
@@ -291,9 +289,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
 /// 用户说过：每次点开 AI 额度，Claude 和 Gemini 要加载一会才出现。上次查到的额度存下来，重新打开 App 后立刻显示。
 @MainActor
 @Test func lastQuotasShowRightAwayAfterRelaunch() async throws {
-    let suite = "quota-cache-" + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = MemoryDefaults()
     let first = AIQuotaModel(fetch: { .success(quota($0)) }, defaults: defaults)
     first.refreshIfNeeded()
     await first.waitUntilIdle()
@@ -322,9 +318,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
 
 /// 存的内容坏了、比例不对、来源对不上，都不显示。
 @Test func badQuotaCacheIsIgnored() throws {
-    let suite = "quota-cache-bad-" + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = MemoryDefaults()
     defaults.set(Data("not json".utf8), forKey: "aiQuotaCache")
     #expect(AIQuotaModel.loadCache(from: defaults, now: Date()).isEmpty)
     let bad = AIQuota(provider: .gemini, windows: [QuotaWindow(kind: .weekly, remainingFraction: 7, resetsAt: nil)], asOf: Date(), plan: nil)
@@ -341,9 +335,7 @@ private func quota(_ provider: AIProvider, plan: String? = nil) -> AIQuota {
 /// 每家记自己的查询时间，别家查成功不会把它「刷新」成今天的。
 @MainActor
 @Test func cachedQuotasKeepTheirOwnTimeAndHideExpiredWindows() async throws {
-    let suite = "quota-cache-time-" + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = MemoryDefaults()
     let yesterday = Date().addingTimeInterval(-86400)
     let old = AIQuota(provider: .claude, windows: [
         QuotaWindow(kind: .fiveHour, remainingFraction: 0.2, resetsAt: yesterday.addingTimeInterval(3600)),

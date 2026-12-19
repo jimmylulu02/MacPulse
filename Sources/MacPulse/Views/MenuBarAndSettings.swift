@@ -11,6 +11,8 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
+    /// 拆成两个进程后，面板是自己做的窗口，关面板用这个（MenuBarExtra 里是 dismiss）。
+    @Environment(\.closePanel) private var closePanel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 换页时，「AI 额度」「测速」两个玻璃按钮变形成子页左上角的返回按钮（同一个 glassEffectID）。
     @Namespace private var glass
@@ -39,14 +41,10 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 320)
-        .onAppear {
-            model.panelVisible = true
-            Task { await model.sampleNow() }
-        }
-        .onDisappear {
-            model.panelVisible = false
-            model.panelPage = .status
-        }
+        .onDisappear { model.panelPage = .status }
+        // 看不看得见只听面板窗口的遮挡状态（同主窗口；收起再打开时同一个探针照实再报）
+        .onWindowVisibilityChange { model.reportPanel(probe: $0, visible: $1) }
+        .environment(\.liveReadings, model.panelVisible)
     }
 
     /// 换页：新页从行进方向移进来 8 点并淡入；旧页很快淡出（退出比进入短），两页的文字不会叠在一起太久。
@@ -55,6 +53,12 @@ struct MenuBarPanel: View {
         guard !reduceMotion else { return .opacity }
         return .asymmetric(insertion: .opacity.combined(with: .offset(x: edge == .leading ? -8 : 8)),
                            removal: .opacity.animation(PanelMotion.exit))
+    }
+
+    /// 读数（百分比、网速、开机时长、进程排名）变了时的动画。面板收起后 SwiftUI 不销毁它，
+    /// 这时读数直接换，不在看不见的面板里逐帧画滚动的数字。
+    private var readingMotion: Animation? {
+        PanelMotion.value(reduceMotion: reduceMotion || !model.panelVisible)
     }
 
     /// 玻璃按钮的变形 ID：打开「减弱动态效果」时不给 ID，换页只淡入淡出，不变形。
@@ -103,7 +107,8 @@ struct MenuBarPanel: View {
                 } label: {
                     Label(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"),
                           systemImage: "sparkle.magnifyingglass")
-                        .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion)
+                        // 面板看不见时（收起后 SwiftUI 不销毁它）不在后台一直画重复的符号动画，同读数（见 liveReadings）
+                        .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion && model.panelVisible)
                 }
                 .buttonStyle(PanelButtonStyle(prominent: true))
                 .disabled(model.smartScan == .running)
@@ -145,7 +150,7 @@ struct MenuBarPanel: View {
                         }
                     }
                     // 排名变化时各行滑到新位置，不是一下子跳
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: model.panelProcesses.map(\.id))
+                    .animation(readingMotion, value: model.panelProcesses.map(\.id))
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -180,7 +185,7 @@ struct MenuBarPanel: View {
                     go(.speed)
                 } label: {
                     Label(model.speed.running ? L("正在测速…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
-                        .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion)
+                        .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion && model.panelVisible)
                         .font(.caption)
                 }
                 .buttonStyle(SmallGlassButtonStyle(shape: Capsule(), size: nil,
@@ -192,7 +197,7 @@ struct MenuBarPanel: View {
             Text(rates)
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: rates)
+                .animation(readingMotion, value: rates)
             if let r = model.speed.latest {
                 let last = L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
                              "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))")
@@ -216,21 +221,26 @@ struct MenuBarPanel: View {
                     .font(.callout)
                     // 状态变了（正常 ↔ 需要注意）时图标替换、文字淡入淡出
                     .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n)
+                    .animation(readingMotion, value: n)
                 // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面。
                 // 第一次读数还没回来时先显示「—」占住这一行，读数到了下面的内容不会被往下推
                 let up = model.snapshot.map { Fmt.uptime($0.uptime) } ?? "—"
                 Text(L("已开机 \(up)", "Uptime \(up)"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     .contentTransition(.numericText())
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: up)
+                    .animation(readingMotion, value: up)
             }
             Spacer()
             Menu {
                 Button(L("设置…", "Settings…")) {
-                    NSApp.activate()
-                    openSettings()
-                    dismiss()
+                    if AgentLink.isSplit {
+                        WindowOpener.showSettings()
+                        closePanel()
+                    } else {
+                        NSApp.activate()
+                        openSettings()
+                        dismiss()
+                    }
                 }
                 Divider()
                 Button(L("退出 MacPulse", "Quit MacPulse")) { NSApp.terminate(nil) }
@@ -258,7 +268,7 @@ struct MenuBarPanel: View {
         .frame(height: 26)
         // 显示的百分比变了，进度条和数字一起平滑地变过去（减弱动态效果时直接变）；
         // 读数只差零点几、显示的数字没变时不做动画，面板开着时省一点 CPU
-        .animation(PanelMotion.value(reduceMotion: reduceMotion), value: Fmt.percent(value))
+        .animation(readingMotion, value: Fmt.percent(value))
     }
 
     private func pair(_ key: String, _ value: String, primaryKey: Bool = false) -> some View {
@@ -267,13 +277,18 @@ struct MenuBarPanel: View {
             Spacer()
             Text(value).monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+                .animation(readingMotion, value: value)
         }
         .frame(height: 22)
     }
 
     /// 打开主窗口并收起面板：面板的层级比普通窗口高，不收起就一直挡在主窗口上面。
     private func showMain() {
+        if AgentLink.isSplit {
+            WindowOpener.openMain()
+            closePanel()
+            return
+        }
         openWindow(id: "main")
         NSApp.activate()
         dismiss()

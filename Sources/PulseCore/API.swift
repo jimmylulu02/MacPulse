@@ -395,9 +395,12 @@ public enum Cleaner {
 
     /// 逐个删除；被 refusalReason 拒绝的进 failures，不删。
     /// 每次调用把结果追加写入 ~/Library/Logs/MacPulse/removals.log（时间、模式、路径、大小、成败）。
+    /// 日志超过 1 MiB 时整份压缩存成同目录的 removals-<时间>.log.gz 再接着记，旧记录不删。
+    /// stillValid：调用方的最后核对（例如扫描时记下的文件身份），在算完大小之后、紧挨着删除之前调用；返回 false 的不删。
     public static func remove(_ urls: [URL], mode: RemovalMode,
-                              home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> RemovalResult {
-        CleanerImplementation.remove(urls, mode: mode, home: home)
+                              home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                              stillValid: (@Sendable (URL) -> Bool)? = nil) async -> RemovalResult {
+        CleanerImplementation.remove(urls, mode: mode, home: home, stillValid: stillValid)
     }
 }
 
@@ -520,6 +523,16 @@ public struct AppLeftover: Sendable, Identifiable, Hashable {
     }
 }
 
+/// 一个装着的应用包和它的 bundle id（resolvedPath：解析过符号链接的路径，用来认同一份拷贝）。
+public struct InstalledIdentifier: Sendable, Hashable {
+    public var url: URL
+    public var resolvedPath: String
+    public var identifier: String
+    public init(url: URL, resolvedPath: String, identifier: String) {
+        self.url = url; self.resolvedPath = resolvedPath; self.identifier = identifier
+    }
+}
+
 public final class AppInventory: Sendable {
     public let applicationDirectories: [URL]
     public let libraryRoot: URL
@@ -535,6 +548,18 @@ public final class AppInventory: Sendable {
     /// 列出可卸载的应用（排除 com.apple.* 和 /System 下的应用），按名字排序。支持 Task 取消。
     public func listApps(progress: ProgressHandler? = nil) async -> [InstalledApp] {
         AppInventoryScan.listApps(in: applicationDirectories, progress: progress)
+    }
+
+    /// 现在还装着的、和 app 同一个 bundle id 的其他拷贝（只读 Info.plist，很快）。app 没有 bundle id 时为空。
+    public func otherCopies(of app: InstalledApp) async -> [URL] {
+        guard let id = app.bundleIdentifier else { return [] }
+        return AppInventoryScan.otherCopies(in: applicationDirectories, identifier: id, excluding: app.url)
+    }
+
+    /// 现在装着的所有应用（和 listApps 找的是同一批，只读 Info.plist，很快）：应用包和它的 bundle id。
+    /// 卸载前用它现查：残留是不是属于另一个现在装着的应用、还有没有同 id 的另一份拷贝（列表可能是很久以前读的或恢复的）。
+    public func installedIdentifiers() async -> [InstalledIdentifier] {
+        AppInventoryScan.installedIdentifiers(in: applicationDirectories)
     }
 
     /// 找这个应用在 libraryRoot 下留下的文件。主要按 bundle id 精确匹配（以及 bundle id + "." 开头的变体）；
@@ -594,13 +619,16 @@ public struct LaunchItem: Sendable, Identifiable, Hashable {
     public var keepAlive: Bool
     public var signature: CodeSignature
     public var risks: [LaunchItemRisk]
+    /// 扫描时读到的 plist 内容的 SHA-256（十六进制）。移除前重新读文件核对：同一路径、同一 Label 但内容变了
+    /// （例如更新器换成了另一个程序）也不删。没有记录（nil）的一律不删。
+    public var contentDigest: String?
 
     public init(label: String, plistURL: URL, scope: LaunchItemScope, programPath: String?,
                 programExists: Bool, runAtLoad: Bool, keepAlive: Bool,
-                signature: CodeSignature, risks: [LaunchItemRisk]) {
+                signature: CodeSignature, risks: [LaunchItemRisk], contentDigest: String? = nil) {
         self.label = label; self.plistURL = plistURL; self.scope = scope; self.programPath = programPath
         self.programExists = programExists; self.runAtLoad = runAtLoad; self.keepAlive = keepAlive
-        self.signature = signature; self.risks = risks
+        self.signature = signature; self.risks = risks; self.contentDigest = contentDigest
     }
 }
 

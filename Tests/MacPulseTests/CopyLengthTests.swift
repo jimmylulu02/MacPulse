@@ -157,3 +157,19 @@ import Testing
         return nil
     }
 }
+
+/// 菜单栏常驻进程（Objective-C）里的菜单文字也一样：L(@"中文", @"English")，每条一小句、两种语言都有。
+@Test func agentMenuTextIsShortAndBilingual() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let agent = try String(contentsOf: root.appendingPathComponent("Agent/MacPulseAgent.m"), encoding: .utf8)
+    let regex = try NSRegularExpression(pattern: #"L\(@"((?:[^"\\]|\\.)*)",\s*@"((?:[^"\\]|\\.)*)"\)"#)
+    let matches = regex.matches(in: agent, range: NSRange(agent.startIndex..., in: agent))
+    #expect(matches.count >= 8)
+    for m in matches {
+        let zh = String(agent[Range(m.range(at: 1), in: agent)!])
+        let en = String(agent[Range(m.range(at: 2), in: agent)!])
+        #expect(!zh.isEmpty && !en.isEmpty)
+        if let why = CopyLengthTests.problem(zh: zh, en: en) { Issue.record("MacPulseAgent.m \(why)：\(zh) / \(en)") }
+        if let word = CopyLengthTests.colloquial(zh: zh, en: en) { Issue.record("MacPulseAgent.m 太口语化（\(word)）：\(zh) / \(en)") }
+    }
+}

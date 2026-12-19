@@ -17,21 +17,29 @@ final class SystemSampler {
             ?? max(0, totalCores - efficiencyCores)
         let version = process.operatingSystemVersion
         let build = readSysctlString("kern.osversion").map { " (\($0))" } ?? ""
-        let bootTime = readSysctl("kern.boottime", as: timeval()).map {
-            TimeInterval($0.tv_sec) + TimeInterval($0.tv_usec) / 1_000_000
-        }
-        let bootDate = bootTime.map(Date.init(timeIntervalSince1970:))
-            ?? Date().addingTimeInterval(-MonitorClock.seconds(fromTicks: mach_continuous_time()))
 
         return SystemInfo(
             modelIdentifier: model,
             modelName: MonitorHardware.productName() ?? inferredModelName(model),
             chip: readSysctlString("machdep.cpu.brand_string") ?? tr("未知处理器", "Unknown Processor"),
             performanceCores: performanceCores, efficiencyCores: efficiencyCores, totalCores: totalCores,
-            physicalMemory: readSysctl("hw.memsize", as: UInt64(0)) ?? process.physicalMemory,
+            physicalMemory: physicalMemory,
             osVersion: "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)\(build)",
-            hostName: process.hostName, bootDate: bootDate
+            // 用 gethostname：ProcessInfo.hostName 会去解析网络名称，网络不好时要等好几秒
+            hostName: localHostName() ?? process.hostName, bootDate: SystemSampler.bootDate
         )
+    }()
+
+    /// 采样只用到内存总量和开机时间，单独算：systemInfo 里的主机名（hostName）要查网络名称，
+    /// 有时要等好几秒，不能挡住第一次读数（界面进程按需启动，第一次读数要快）。
+    static let physicalMemory: UInt64 = readSysctl("hw.memsize", as: UInt64(0)) ?? ProcessInfo.processInfo.physicalMemory
+
+    static let bootDate: Date = {
+        let bootTime = readSysctl("kern.boottime", as: timeval()).map {
+            TimeInterval($0.tv_sec) + TimeInterval($0.tv_usec) / 1_000_000
+        }
+        return bootTime.map(Date.init(timeIntervalSince1970:))
+            ?? Date().addingTimeInterval(-MonitorClock.seconds(fromTicks: mach_continuous_time()))
     }()
 
     func sample() -> SystemSnapshot {
@@ -43,14 +51,12 @@ final class SystemSampler {
             let cpu = sampleCPU(host: host)
             let diskIO = sampleDiskIO()
             let network = sampleNetwork()
-            let info = Self.systemInfo
-
             return SystemSnapshot(
-                timestamp: timestamp, cpu: cpu, memory: Self.memory(host: host, total: info.physicalMemory),
+                timestamp: timestamp, cpu: cpu, memory: Self.memory(host: host, total: Self.physicalMemory),
                 disks: MonitorHardware.volumes(), diskIO: diskIO,
                 battery: MonitorHardware.battery(), network: network,
                 gpu: MonitorHardware.gpu(), thermal: Self.thermal(),
-                uptime: max(0, timestamp.timeIntervalSince(info.bootDate))
+                uptime: max(0, timestamp.timeIntervalSince(Self.bootDate))
             )
         }
     }
@@ -241,6 +247,13 @@ private func readSysctl<Value>(_ name: String, as initialValue: Value) -> Value?
         sysctlbyname(name, bytes.baseAddress, &size, nil, 0)
     }
     return status == 0 && size == MemoryLayout<Value>.size ? value : nil
+}
+
+private func localHostName() -> String? {
+    var buffer = [CChar](repeating: 0, count: 256)
+    guard gethostname(&buffer, buffer.count) == 0 else { return nil }
+    let name = String(cString: buffer)
+    return name.isEmpty ? nil : name
 }
 
 private func readSysctlString(_ name: String) -> String? {

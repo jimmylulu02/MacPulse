@@ -193,12 +193,14 @@ struct SpeedTestRoutePicker: View {
 struct SpeedTestProgress: View {
     let startedAt: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 所在的窗口（主窗口或面板）看不看得见：关上、最小化、被挡住时进度条不走、不做动画（打开时一下子跳到当前进度）。
+    @Environment(\.liveReadings) private var live
 
     /// 进度每隔多久算一次。
     static let tick: TimeInterval = 0.5
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: Self.tick)) { context in
+        TimelineView(.animation(minimumInterval: Self.tick, paused: !live)) { context in
             let elapsed = Self.elapsed(since: startedAt, at: context.date)
             let total = Double(SpeedTestModel.seconds + 3)
             VStack(alignment: .leading, spacing: 6) {
@@ -206,7 +208,7 @@ struct SpeedTestProgress: View {
                 // 每次更新匀速走完一格，进度条连续往前走，不一格一格跳
                 let progress = min(elapsed / total, 0.97)
                 ProgressView(value: progress)
-                    .animation(reduceMotion ? nil : .linear(duration: Self.tick), value: progress)
+                    .animation(reduceMotion || !live ? nil : .linear(duration: Self.tick), value: progress)
                 Text(L("已用 \(Int(elapsed)) 秒，约需 \(Int(total)) 秒", "\(Int(elapsed)) s of about \(Int(total)) s"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }

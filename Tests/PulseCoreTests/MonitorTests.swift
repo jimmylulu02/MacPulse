@@ -78,3 +78,14 @@ import Testing
     #expect(!ProcessControl.terminate(pid: getpid(), force: false))
     #expect(!ProcessControl.terminate(pid: 0, force: false))
 }
+
+/// MacPulse 的界面进程（程序文件叫 MacPulseUI）在进程列表里照以前显示成「MacPulse」；别的进程名字不变。
+@Test func windowProcessIsListedAsMacPulse() {
+    let ui = "/Applications/MacPulse.app/Contents/MacOS/MacPulseUI"
+    #expect(ProcessSampler.displayName("MacPulseUI", executablePath: ui) == "MacPulse")
+    #expect(ProcessSampler.displayName("MacPulse", executablePath: "/Applications/MacPulse.app/Contents/MacOS/MacPulse") == "MacPulse")
+    #expect(ProcessSampler.displayName("MacPulseUI", executablePath: "/tmp/MacPulseUI") == "MacPulseUI")
+    #expect(ProcessSampler.displayName("MacPulseUI", executablePath: nil) == "MacPulseUI")
+    #expect(ProcessSampler.displayName("Safari", executablePath: "/Applications/Safari.app/Contents/MacOS/Safari") == "Safari")
+    #expect(ProcessSampler.displayName("other", executablePath: ui) == "other")
+}

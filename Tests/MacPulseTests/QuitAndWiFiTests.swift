@@ -7,9 +7,8 @@ import Testing
 // 全部用假的测速、假的查询和假的 Wi-Fi 读数，不会真的测速、运行 agy 或 claude。
 
 @MainActor
-private func makeDefaults() throws -> (UserDefaults, String) {
-    let suite = "MacPulseTests.quit.\(UUID().uuidString)"
-    return (try #require(UserDefaults(suiteName: suite)), suite)
+private func makeDefaults() -> UserDefaults {
+    MemoryDefaults()
 }
 
 /// 单调时钟上过了多少秒。
@@ -77,8 +76,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 @Test func aSlowerOlderWiFiReadingDoesNotOverwriteANewerOne() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let calls = Counter()
     let release = DispatchSemaphore(value: 0)
     // 第一次读数卡住，直到第二次读完才放行（最多 10 秒）
@@ -106,8 +104,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 @Test func aSingleWiFiReadingIsApplied() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let model = SpeedTestModel(defaults: defaults, runner: { _, _ in .failure(.cancelled) },
                                wifiReader: { wifi("en0") })
     #expect(!model.wifiLoaded)
@@ -120,8 +117,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 @Test func stopAndWaitGivesUpAfterTheTimeoutWhenTheTestIgnoresCancelling() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let gate = Gate(autoOpenAfter: 10)
     // 不理会取消的假测速：要等闸门打开（最多 10 秒）才结束
     let model = SpeedTestModel(defaults: defaults, runner: { _, _ in
@@ -145,8 +141,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 @Test func stopAndWaitReturnsAsSoonAsTheTestStops() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let model = SpeedTestModel(defaults: defaults, runner: { _, _ in
         while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
         return .failure(.cancelled)
@@ -163,8 +158,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 @Test func stopAndWaitWhenNothingIsRunningReturnsRightAway() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let model = SpeedTestModel(defaults: defaults, runner: { _, _ in .failure(.cancelled) }, wifiReader: { nil })
     let started = ContinuousClock.now
     await model.stopAndWait(timeout: .seconds(10))

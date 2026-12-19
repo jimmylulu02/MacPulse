@@ -82,7 +82,11 @@ struct FileIdentity: Hashable, Sendable {
                 let (keep, changed) = partition([url], expected: expected)
                 failures += changed
                 guard !keep.isEmpty else { continue }
-                let r = await Cleaner.remove(keep, mode: mode)
+                // 前面核对过一次；Cleaner 算大小（大目录要好一阵）之后、紧挨着删之前再核对一次
+                let r = await Cleaner.remove(keep, mode: mode, stillValid: { url in
+                    guard let want = expected[url.path], let now = FileIdentity.of(url) else { return false }
+                    return want == now
+                })
                 removed += r.removed
                 freed += r.freedBytes
                 failures += r.failures

@@ -64,7 +64,7 @@ struct HistoryPoint: Identifiable, Sendable {
 }
 
 /// 概览和菜单栏里「需要注意」的事项。
-struct HealthIssue: Identifiable {
+struct HealthIssue: Identifiable, Equatable {
     enum Severity { case warning, critical, info }
     let id: String
     let severity: Severity
@@ -96,6 +96,17 @@ final class UIState {
     var processActionPending: PendingProcessAction?
     /// 结束进程没成功时给用户看的说明。
     var processActionError: String?
+}
+
+/// 一块界面（主窗口或菜单栏面板）看不看得见，按探针投票：任一个探针看得见就算看得见。
+/// 切换语言整页重建时新旧探针会同时存在一会儿，旧探针收尾报「看不见」只撤掉它自己那一票。
+struct VisibilityVotes {
+    private(set) var visibleProbes: Set<UInt64> = []
+    var anyVisible: Bool { !visibleProbes.isEmpty }
+
+    mutating func set(_ probe: UInt64, visible: Bool) {
+        if visible { visibleProbes.insert(probe) } else { visibleProbes.remove(probe) }
+    }
 }
 
 struct PendingProcessAction {
@@ -136,35 +147,135 @@ final class AppModel {
     enum PanelPage { case status, ai, speed }
     var panelPage: PanelPage = .status
 
-    /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
+    /// 主窗口、菜单栏面板是否真的看得见（关上、最小化、被别的窗口完全挡住、切到别的桌面都算看不见）。
+    /// 决定采样频率、要不要取进程列表，以及读数变化要不要做动画。
     var mainWindowVisible = false
     var panelVisible = false
+
+    /// 菜单栏图标上显示的 CPU、内存占用。只在显示的百分数变了时才更新，图标不用每次采样都重画。
+    private(set) var menuBarCPU: Double = 0
+    private(set) var menuBarMemory: Double = 0
+    /// 「需要注意」用的读数：只在算出来的提示（标题、严重程度）变了时才换，见 issues。
+    private(set) var healthSnapshot: SystemSnapshot?
+
+    /// 有没有看得见的窗口或面板在显示实时读数。
+    var showsLiveReadings: Bool { mainWindowVisible || panelVisible }
+
+    /// 每块界面各自的探针投票（见 onWindowVisibilityChange）：哪个探针看得见。
+    @ObservationIgnored private var mainWindowVotes = VisibilityVotes()
+    @ObservationIgnored private var panelVotes = VisibilityVotes()
+
+    /// 主窗口里某个探针报告它看不看得见。任一个探针看得见就算看得见；旧探针收尾时只撤自己那一票。
+    func reportMainWindow(probe: UInt64, visible: Bool) {
+        mainWindowVotes.set(probe, visible: visible)
+        setMainWindowVisible(mainWindowVotes.anyVisible)
+    }
+
+    /// 菜单栏面板同上。
+    func reportPanel(probe: UInt64, visible: Bool) {
+        panelVotes.set(probe, visible: visible)
+        setPanelVisible(panelVotes.anyVisible)
+    }
+
+    /// 主窗口变得看得见时立即采样一次（不用等下一个周期）；状态没变时什么都不做，不会连着采两次。
+    func setMainWindowVisible(_ visible: Bool) {
+        guard visible != mainWindowVisible else { return }
+        mainWindowVisible = visible
+        wakeLoop()
+        if visible { Task { await sampleNow() } }
+    }
+
+    /// 菜单栏面板同上。
+    func setPanelVisible(_ visible: Bool) {
+        guard visible != panelVisible else { return }
+        panelVisible = visible
+        wakeLoop()
+        if visible { Task { await sampleNow() } }
+    }
 
     private var loop: Task<Void, Never>?
     private var lastSample = Date.distantPast
     private var historyCounter = 0
+    /// 采样循环在等下一次采样；可见性或刷新频率变了就提前叫醒它重新算。
+    @ObservationIgnored private var nap: Task<Void, Never>?
 
     private init() {}
 
     func start() {
         guard loop == nil else { return }
         QuitDrill.startIfOn(speed)
+        var restoredSecurity = false
+        if AgentLink.isSplit, let handoff = AgentLink.handoff {
+            // agent 记下的最近读数接到图表前面；上次退出时存下的界面状态读回来（读完文件就删掉）
+            restoreHistory(handoff.history)
+            if let saved = SessionStore.load(key: handoff.key, stamp: handoff.stamp) {
+                restoredSecurity = saved.security != nil
+                restoreSession(saved)
+            }
+        }
         loop = Task { [weak self] in
-            await self?.runLoop()
+            await self?.runLoop(checkSecurity: !restoredSecurity)
         }
     }
 
-    private func runLoop() async {
+    /// 在应用刚开始启动时先读一次（不用结果）：CPU 占用、网速、磁盘读写都是和上一次读数比出来的，
+    /// 界面进程按需启动，没有这一次，第一次读数的 CPU 总是 0%、网速总是 0。
+    nonisolated static func primeSampler(_ monitor: SystemMonitor) {
+        DispatchQueue.global(qos: .userInitiated).async { _ = monitor.sample() }
+    }
+
+    /// 两次采样之间的间隔：有看得见的窗口或面板时按设置，只有菜单栏图标时至少 5 秒。
+    var samplingInterval: Double {
+        showsLiveReadings ? prefs.refreshInterval : max(5, prefs.refreshInterval)
+    }
+
+    private func runLoop(checkSecurity: Bool = true) async {
         let monitor = self.monitor
         info = await Task.detached(priority: .utility) { monitor.systemInfo() }.value
-        Task { await refreshSecurity() }
+        // 以前整个应用只在启动时查一次安全设置；界面进程会退出、再打开，恢复了上次的结果就不再查
+        if checkSecurity { Task { await refreshSecurity() } }
+        var woken = false
         while !Task.isCancelled {
-            let visible = mainWindowVisible || panelVisible
-            let interval = visible ? prefs.refreshInterval : max(5, prefs.refreshInterval)
-            if Date().timeIntervalSince(lastSample) >= interval {
+            // 照原来的节奏：每 0.4 秒看一次到没到时间（所以实际间隔是设置值再多 0～0.4 秒）。
+            // 只是不再空转：直接睡到下一个 0.4 秒刻度上该采样的那一刻。
+            // 中途被叫醒（窗口、面板开关，刷新频率改了）就按新的间隔重算；叫醒后至少再等一个刻度，
+            // 和原来一样让打开窗口时那一次立即采样先跑，不会紧接着重复采一次。
+            let interval = samplingInterval
+            let elapsed = Date().timeIntervalSince(lastSample)
+            if elapsed >= interval, !woken {
                 await sampleNow()
+                woken = await napFor(0.4)
+                continue
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            let ticks = ((interval - elapsed) / 0.4).rounded(.up)
+            woken = await napFor(max(1, ticks) * 0.4)
+        }
+    }
+
+    /// 睡 seconds 秒；被 wakeLoop() 提前叫醒时返回 true。
+    private func napFor(_ seconds: Double) async -> Bool {
+        watchRefreshInterval()
+        let task = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        nap = task
+        await task.value
+        if nap == task { nap = nil }
+        return task.isCancelled
+    }
+
+    private func wakeLoop() {
+        nap?.cancel()
+    }
+
+    /// 刷新频率改了就叫醒采样循环。只挂一个观察，触发后再挂下一个（不会越积越多）。
+    @ObservationIgnored private var watchingRefreshInterval = false
+    private func watchRefreshInterval() {
+        guard !watchingRefreshInterval else { return }
+        watchingRefreshInterval = true
+        withObservationTracking { _ = prefs.refreshInterval } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.watchingRefreshInterval = false
+                self?.wakeLoop()
+            }
         }
     }
 
@@ -194,11 +305,10 @@ final class AppModel {
                 }
                 return (snap, monitor.topProcesses(limit: 60, sortBy: sort), nil)
             }.value
-            snapshot = result.0
+            publish(result.0)
             if let procs = result.1 { processes = procs }
             if let procs = result.1, sort == .cpu { panelProcesses = Array(procs.prefix(3)) }
             if let panel = result.2 { panelProcesses = panel }
-            appendHistory(result.0)
         } while resampleRequested
     }
 
@@ -222,7 +332,7 @@ final class AppModel {
     /// 程序文件在运行中被更新替换后路径会读不到，这种进程照样可以结束；
     /// 自己、pid 1、结束了会注销整个会话的进程（loginwindow 等）一律不动。
     nonisolated static func isSameProcess(_ p: ProcessSample) -> Bool {
-        guard p.pid > 1, p.pid != getpid(), let start = p.startTime,
+        guard p.pid > 1, p.pid != getpid(), p.pid != AgentLink.currentAgentPID, let start = p.startTime,
               ProcessControl.startTime(pid: p.pid) == start else { return false }
         let current = ProcessControl.executablePath(pid: p.pid)
         if ProcessControl.isCritical(executablePath: current ?? p.executablePath, name: p.name) { return false }
@@ -261,14 +371,30 @@ final class AppModel {
         return ProcessControl.terminate(pid: p.pid, force: true, expectedStart: p.startTime)
     }
 
-    private func appendHistory(_ s: SystemSnapshot) {
+    /// 一次采样的结果交给界面。菜单栏图标、「需要注意」只在显示出来的内容变了时才更新。
+    private func publish(_ s: SystemSnapshot) {
+        let memory = Self.memoryFraction(of: s)
+        let cpu = s.cpu.total
+        if Fmt.percent(cpu) != Fmt.percent(menuBarCPU) { menuBarCPU = cpu }
+        if Fmt.percent(memory) != Fmt.percent(menuBarMemory) { menuBarMemory = memory }
+        if healthSnapshot == nil || Self.snapshotIssues(s) != Self.snapshotIssues(healthSnapshot) { healthSnapshot = s }
         historyCounter += 1
-        let mem = s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : 0
+        snapshot = s
         history.append(HistoryPoint(
-            id: historyCounter, date: s.timestamp, cpu: s.cpu.total, cpuUser: s.cpu.user, cpuSystem: s.cpu.system,
-            memory: mem, download: s.network.downloadBytesPerSecond, upload: s.network.uploadBytesPerSecond,
+            id: historyCounter, date: s.timestamp, cpu: cpu, cpuUser: s.cpu.user, cpuSystem: s.cpu.system,
+            memory: memory, download: s.network.downloadBytesPerSecond, upload: s.network.uploadBytesPerSecond,
             diskRead: s.diskIO.readBytesPerSecond, diskWrite: s.diskIO.writeBytesPerSecond, gpu: s.gpu.utilization))
-        if history.count > 150 { history.removeFirst(history.count - 150) }
+        trimHistory()
+    }
+
+    static let historyLimit = 150
+
+    private func trimHistory() {
+        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
+    }
+
+    nonisolated static func memoryFraction(of s: SystemSnapshot) -> Double {
+        s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : 0
     }
 
     func refreshSecurity() async {
@@ -294,27 +420,38 @@ final class AppModel {
 
     // MARK: 派生数据
 
-    var bootDisk: DiskVolume? { snapshot?.disks.first(where: { $0.mountPoint == "/" }) ?? snapshot?.disks.first }
+    var bootDisk: DiskVolume? { Self.bootDisk(of: snapshot) }
 
-    var memoryFraction: Double {
-        guard let m = snapshot?.memory, m.total > 0 else { return 0 }
-        return Double(m.used) / Double(m.total)
-    }
+    var memoryFraction: Double { snapshot.map(Self.memoryFraction(of:)) ?? 0 }
 
     var diskFraction: Double {
         guard let d = bootDisk, d.total > 0 else { return 0 }
         return Double(d.used) / Double(d.total)
     }
 
-    var memoryIsStrained: Bool {
-        guard let m = snapshot?.memory else { return false }
+    var memoryIsStrained: Bool { Self.memoryIsStrained(snapshot) }
+
+    nonisolated static func memoryIsStrained(_ s: SystemSnapshot?) -> Bool {
+        guard let m = s?.memory else { return false }
         return m.pressure != .normal || m.swapUsed > m.total / 4
+    }
+
+    nonisolated static func bootDisk(of s: SystemSnapshot?) -> DiskVolume? {
+        s?.disks.first(where: { $0.mountPoint == "/" }) ?? s?.disks.first
     }
 
     /// 需要注意的事项，按严重程度排序。
     var issues: [HealthIssue] {
+        var list = Self.snapshotIssues(healthSnapshot)
+        appendStatusIssues(to: &list)
+        let order: [HealthIssue.Severity] = [.critical, .warning, .info]
+        return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
+    }
+
+    /// 由采样读数（磁盘、内存、电池、温度）得出的提示。healthSnapshot 只在这一部分变了时才换。
+    nonisolated static func snapshotIssues(_ snapshot: SystemSnapshot?) -> [HealthIssue] {
         var list: [HealthIssue] = []
-        if let d = bootDisk, d.total > 0 {
+        if let d = bootDisk(of: snapshot), d.total > 0 {
             let free = Double(d.available) / Double(d.total)
             if free < 0.15 {
                 list.append(HealthIssue(
@@ -323,7 +460,7 @@ final class AppModel {
                     actionTitle: L("查找可清理的文件", "Find Files to Clean"), target: .junk, settingsURL: nil))
             }
         }
-        if let m = snapshot?.memory, memoryIsStrained {
+        if let m = snapshot?.memory, memoryIsStrained(snapshot) {
             list.append(HealthIssue(
                 id: "memory", severity: m.pressure == .critical ? .critical : .warning,
                 // 标题按真实原因写：系统报压力偏高，或者只是交换文件用得多。
@@ -346,6 +483,11 @@ final class AppModel {
                 title: L("此 Mac 过热，系统正在降频", "This Mac is overheating and is being throttled"),
                 actionTitle: L("查看占用最高的应用", "View Top Apps"), target: .monitor, settingsURL: nil))
         }
+        return list
+    }
+
+    /// 安全设置、启动项、垃圾扫描结果得出的提示。
+    private func appendStatusIssues(to list: inout [HealthIssue]) {
         if let s = security {
             if s.sipEnabled == false {
                 list.append(HealthIssue(id: "sip", severity: .critical, title: L("系统完整性保护已关闭", "System Integrity Protection is off"),
@@ -364,7 +506,8 @@ final class AppModel {
                                         actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.firewall))
             }
         }
-        let risky = launch.items.filter { !$0.risks.isEmpty }.count
+        // 这次运行还没扫描过启动项时，用菜单栏常驻进程记住的上一次结果
+        let risky = launch.loaded ? launch.items.filter { !$0.risks.isEmpty }.count : (carriedRiskyLaunchItems ?? 0)
         if risky > 0 {
             list.append(HealthIssue(id: "launch", severity: .warning,
                                     title: L("\(risky) 个启动项需要检查", "\(risky) startup items to review"),
@@ -380,11 +523,110 @@ final class AppModel {
                                     title: L("未开启完全磁盘访问权限，部分位置无法扫描", "Full Disk Access is off. Some locations cannot be scanned."),
                                     actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
-        let order: [HealthIssue.Severity] = [.critical, .warning, .info]
-        return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
     }
 
     var attentionCount: Int { issues.filter { $0.severity != .info }.count }
+
+    /// 「需要注意」的项数算得出来了：第一次完整采样（磁盘、内存、电池、温度）和安全检查都有结果了。
+    /// 之前界面不把项数报给菜单栏的 agent（见 AgentBridge.currentState）。
+    var attentionReady: Bool { healthSnapshot != nil && security != nil }
+
+    /// 上一个界面进程扫描到的「需要检查的启动项」个数（由菜单栏常驻进程转交）；nil：不知道。
+    @ObservationIgnored var carriedRiskyLaunchItems: Int? = AgentLink.launch.risky
+
+    /// 需要检查的启动项个数；这次运行还没扫描过（也没恢复）时是 -1。
+    var riskyLaunchItemsIfKnown: Int { launch.loaded ? launch.items.filter { !$0.risks.isEmpty }.count : -1 }
+
+    /// 安全检查里关着的项目数（SIP、Gatekeeper、FileVault、防火墙）；还没查完时是 -1。
+    var securityIssueCount: Int {
+        guard let s = security else { return -1 }
+        return [s.sipEnabled, s.gatekeeperEnabled, s.fileVaultOn, s.firewallEnabled].filter { $0 == false }.count
+    }
+
+    /// 有没有不能被打断的长任务在跑：扫描、清理、卸载、维护、测速、AI 额度查询等。
+    /// 界面进程在窗口和面板都关了以后，要等这些都结束才退出。
+    var hasLongTask: Bool {
+        smartScan == .running || securityLoading
+            || junk.phase == .scanning || junk.phase == .cleaning
+            || large.scanning || large.removing
+            || space.scanning || space.removing
+            || apps.loading || apps.uninstalling || apps.loadingLeftovers
+            || launch.loading || launch.isRemoving
+            || !maintenance.running.isEmpty
+            || speed.running || ai.isBusy
+    }
+
+    /// 正在等用户确认的操作（删除、卸载、结束进程的确认框）。这种半截的操作不存盘：有它时界面不退出。
+    var pendingConfirmation: String? {
+        if ui.junkConfirmPermanent { return "junk" }
+        if ui.largeConfirmDelete { return "large files" }
+        if ui.spacePendingDelete != nil { return "space lens" }
+        if ui.uninstallConfirmQuit { return "uninstall" }
+        if ui.launchPendingRemove != nil { return "startup item" }
+        if ui.processActionPending != nil { return "process" }
+        return nil
+    }
+
+    // MARK: 界面进程退出、重新打开（见 SessionStore）
+
+    func sessionSnapshot(now: Date = Date()) -> SessionSnapshot {
+        var finished: Date?
+        if case .finished(let d) = smartScan { finished = d }
+        let page: String
+        switch panelPage {
+        case .status: page = "status"
+        case .ai: page = "ai"
+        case .speed: page = "speed"
+        }
+        return SessionSnapshot(
+            savedAt: now, selection: selection?.rawValue, panelPage: page,
+            processSort: processSort == .memory ? "memory" : "cpu", smartScanFinished: finished,
+            security: security.map(SessionSnapshot.Security.init), junk: junk.sessionState(), large: large.sessionState(),
+            space: space.sessionState(), apps: apps.sessionState(), launch: launch.sessionState(),
+            maintenance: maintenance.sessionState(), junkExpanded: ui.junkExpanded.map(\.rawValue),
+            maintenanceExpanded: ui.maintenanceExpandedOutput.map(\.rawValue),
+            speedError: speed.sessionError, speedOnlyWiFi: speed.onlyWiFi,
+            aiAnswered: ai.sessionAnswered(now: now), aiRefreshedForReset: ai.sessionRefreshedForReset())
+    }
+
+    func restoreSession(_ s: SessionSnapshot) {
+        selection = s.selection.flatMap(AppSection.init(rawValue:)) ?? selection
+        switch s.panelPage {
+        case "ai": panelPage = .ai
+        case "speed": panelPage = .speed
+        default: panelPage = .status
+        }
+        processSort = s.processSort == "memory" ? .memory : .cpu
+        if let d = s.smartScanFinished { smartScan = .finished(d) }
+        if let sec = s.security, security == nil { security = sec.status }
+        if let j = s.junk { junk.restore(j) }
+        if let l = s.large { large.restore(l) }
+        if let sp = s.space { space.restore(sp) }
+        if let a = s.apps { apps.restore(a) }
+        if let l = s.launch { Task { await launch.restore(l) } }
+        maintenance.restore(s.maintenance)
+        ui.junkExpanded = Set(s.junkExpanded.compactMap(JunkCategory.init(rawValue:)))
+        ui.maintenanceExpandedOutput = Set(s.maintenanceExpanded.compactMap(MaintenanceTask.init(rawValue:)))
+        speed.restoreSession(error: s.speedError, onlyWiFi: s.speedOnlyWiFi)
+        ai.restoreSession(answered: s.aiAnswered, refreshedForReset: s.aiRefreshedForReset)
+    }
+
+    /// agent 交来的历史读数接在图表前面（编号从 1 起，之后的读数接着编）。
+    func restoreHistory(_ points: [HistoryCodec.Point]) {
+        guard history.isEmpty, !points.isEmpty else { return }
+        history = points.suffix(Self.historyLimit).enumerated().map { i, p in
+            HistoryPoint(id: i + 1, date: Date(timeIntervalSince1970: p.date), cpu: p.cpu, cpuUser: p.user, cpuSystem: p.system,
+                         memory: p.memory, download: p.download, upload: p.upload, diskRead: p.diskRead, diskWrite: p.diskWrite, gpu: p.gpu)
+        }
+        historyCounter = history.count
+    }
+
+    /// 退出时交还给 agent 的历史读数。
+    func historyForHandoff() -> [HistoryCodec.Point] {
+        history.suffix(Self.historyLimit).map {
+            ($0.date.timeIntervalSince1970, $0.cpu, $0.cpuUser, $0.cpuSystem, $0.memory, $0.download, $0.upload, $0.diskRead, $0.diskWrite, $0.gpu)
+        }
+    }
 
     // MARK: 动作
 

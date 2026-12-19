@@ -132,6 +132,13 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
     try Data(script.utf8).write(to: tool)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
     try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("claude"), withDestinationURL: tool)
+    /// 换一个版本 = 换了程序文件（真实的升级也是这样）：重新写入并签名。
+    func reinstall() throws {
+        try FileManager.default.removeItem(at: tool)
+        try Data(script.utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        try adHocSignForTesting(tool, identifier: "claude-stand-in")
+    }
 
     // 没有签名：不运行
     guard case .failure(.failed(let reason)) = await reader.claude() else { Issue.record("ran an unsigned file"); return }
@@ -150,12 +157,19 @@ private func wrapped(_ text: String, isError: Bool = false) throws -> String {
 
     #expect(try text("order") == "--version\nauth\n-p\n")
 
+    // 同一个文件再查一次：版本号已经记住，不再多启动一次 --version
+    try FileManager.default.removeItem(at: home.appendingPathComponent("order"))
+    #expect(try await reader.claude(now: utc("2026-12-15T16:00:00Z")).get().plan == "Max 20x")
+    #expect(try text("order") == "auth\n-p\n")
+
     // 旧版、没登录：不去查用量
     for name in ["args", "order"] { try FileManager.default.removeItem(at: home.appendingPathComponent(name)) }
     try put("2.1.328 (Claude Code)\n", "version")
+    try reinstall()
     #expect(await reader.claude() == .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it."))))
     #expect(try text("order") == "--version\n")
     try put("2.2.0 (Claude Code)\n", "version")
+    try reinstall()
     try put(#"{"loggedIn": false}"#, "auth")
     #expect(await reader.claude() == .failure(.failed(tr("Claude Code 未登录", "Claude Code is not signed in"))))
     #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("args").path))
@@ -324,4 +338,25 @@ func liveWiFiSpeedTest() async {
     case .success(let r): print("LIVE wifi ok: \(r.downloadBitsPerSecond) / \(r.uploadBitsPerSecond) via \(r.interfaceName ?? "-")")
     case .failure(let e): print("LIVE wifi failed: \(e)")
     }
+}
+
+
+/// 版本号按文件记：内容或文件一换，键就不同。
+@Test func claudeVersionCacheIsKeyedByTheFileItself() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("claude-key-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("a".utf8).write(to: file)
+    let first = try #require(ClaudeUsage.VersionCache.Key(path: file.path))
+    #expect(ClaudeUsage.VersionCache.Key(path: file.path) == first)
+    let cache = ClaudeUsage.VersionCache()
+    #expect(cache.version(for: first) == nil)
+    cache.store([2, 1, 333], for: first)
+    #expect(cache.version(for: first) == [2, 1, 333])
+    try Data("bb".utf8).write(to: file)
+    let second = try #require(ClaudeUsage.VersionCache.Key(path: file.path))
+    #expect(second != first && cache.version(for: second) == nil)
+    // 换了文件后旧条目清掉，不会越积越多
+    cache.store([2, 1, 334], for: second)
+    #expect(cache.version(for: first) == nil && cache.version(for: second) == [2, 1, 334])
+    #expect(ClaudeUsage.VersionCache.Key(path: file.path + "-missing") == nil)
 }

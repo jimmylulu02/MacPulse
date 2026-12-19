@@ -2,31 +2,37 @@ import SwiftUI
 import AppKit
 import PulseCore
 
+/// 入口：由菜单栏常驻进程（agent）拉起来时（拆成两个进程）只建窗口和设置，菜单栏图标由 agent 画；
+/// 直接运行时和以前一样，自己用 MenuBarExtra 画菜单栏图标。
 @main
+enum MacPulseMain {
+    static func main() {
+        if AgentLink.isSplit {
+            // 先读 agent 从管道交来的密钥和历史读数，再开始启动
+            AgentLink.readHandoff()
+            // 交接没读到（例如还在跑的旧版 agent 用旧格式拉起了新装的界面）：没有密钥既收不到也发不出消息，
+            // 留着只会成一个没有图标、退不掉的进程。直接退出；旧 agent 看到界面退出，用户重新打开 MacPulse 就是新版
+            guard AgentLink.handoff != nil else {
+                FileHandle.standardError.write(Data("MacPulse: agent handoff missing or from another version\n".utf8))
+                exit(0)
+            }
+            // 崩溃时留下签过名的 ui.crash：agent 看到它才当作崩溃（自己留着），没有它就当作被强制退出（一起退出）
+            AgentLink.installUICrashMarker()
+            AppModel.primeSampler(AppModel.shared.monitor)
+            MacPulseWindowsApp.main()
+        } else {
+            MacPulseApp.main()
+        }
+    }
+}
+
 struct MacPulseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let model = AppModel.shared
     private let prefs = Prefs.shared
 
     var body: some Scene {
-        Window("MacPulse", id: "main") {
-            MainView()
-                .environment(model)
-                .environment(prefs)
-                .modifier(AppAccent(prefs: prefs))
-                .id(prefs.isChinese)            // 切换语言时整体重建，所有文字立即换
-                .frame(minWidth: 860, minHeight: 560)
-        }
-        .defaultSize(width: 1080, height: 720)
-        .commands { AppCommands(model: model, prefs: prefs) }
-
-        Settings {
-            SettingsView()
-                .environment(model)
-                .environment(prefs)
-                .modifier(AppAccent(prefs: prefs))
-                .id(prefs.isChinese)
-        }
+        MacPulseWindows(model: model, prefs: prefs)
 
         MenuBarExtra(isInserted: Bindable(prefs).showMenuBarExtra) {
             MenuBarPanel()
@@ -41,9 +47,60 @@ struct MacPulseApp: App {
     }
 }
 
+/// 拆成两个进程时的界面进程：没有菜单栏图标（agent 画），菜单栏面板是 StatusPanelController 的窗口。
+struct MacPulseWindowsApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        MacPulseWindows(model: AppModel.shared, prefs: Prefs.shared)
+    }
+}
+
+/// 主窗口和设置窗口。
+struct MacPulseWindows: Scene {
+    let model: AppModel
+    let prefs: Prefs
+
+    var body: some Scene {
+        Window("MacPulse", id: "main") {
+            MainView()
+                .environment(model)
+                .environment(prefs)
+                .modifier(AppAccent(prefs: prefs))
+                .id(prefs.isChinese)            // 切换语言时整体重建，所有文字立即换
+                .frame(minWidth: 860, minHeight: 560)
+                .modifier(CaptureWindowActions())
+        }
+        .defaultSize(width: 1080, height: 720)
+        // 拆成两个进程后，界面进程多半是为了菜单栏面板才启动的：只有 agent 要求时才打开主窗口
+        .defaultLaunchBehavior(AgentLink.isSplit && !AgentLink.launch.main ? .suppressed : .automatic)
+        .commands { AppCommands(model: model, prefs: prefs) }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+                .environment(prefs)
+                .modifier(AppAccent(prefs: prefs))
+                .id(prefs.isChinese)
+                .modifier(CaptureWindowActions())
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// 在任何窗口画出来之前给字形缓存定上限（见 GlyphCache）。
+    /// 只为菜单栏面板启动时，先不进程序坞、不抢前台（和以前点菜单栏图标一样，原来在前台的应用保持在前台）。
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        GlyphCache.applyLimit()
+        MainActor.assumeIsolated { AgentBridge.shared.willFinishLaunching() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Task { @MainActor in AppModel.shared.start() }
+        AgentLink.timing("did finish launching")
+        MainActor.assumeIsolated {
+            AppModel.shared.start()
+            AgentBridge.shared.start()
+        }
     }
 
     /// 关掉主窗口后继续在菜单栏运行。
@@ -53,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 等待在主线程的异步任务里进行，不会卡住界面。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
+            // 正在退出：这期间 agent 先退出了也不要再把它拉起来
+            AgentBridge.shared.noteTerminating()
             let model = AppModel.shared
             guard model.speed.running || model.ai.isBusy else { return .terminateNow }
             model.ai.cancelAll()
@@ -77,12 +136,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             AppModel.shared.speed.cancel()
             AppModel.shared.ai.cancelAll()
-            Relaunch.launchHelperIfRequested()
+            // 拆成两个进程时由 agent 负责重新打开界面；直接运行时照旧用脚本重新打开
+            AgentBridge.shared.willTerminate()
+            if !AgentLink.isSplit { Relaunch.launchHelperIfRequested() }
         }
     }
 }
 
 /// 菜单栏上的图标（可选带一个数字）。图标用 SF 符号，系统自动适配浅色/深色菜单栏。
+/// 数字读 menuBarCPU / menuBarMemory：只在显示的百分数变了时才更新，图标不用每次采样都重画。
 struct MenuBarLabel: View {
     let model: AppModel
     let prefs: Prefs
@@ -94,11 +156,11 @@ struct MenuBarLabel: View {
             Image(systemName: symbol)
                 .accessibilityLabel("MacPulse")
         case .cpu:
-            Label(Fmt.percent(model.snapshot?.cpu.total ?? 0), systemImage: symbol)
+            Label(Fmt.percent(model.menuBarCPU), systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
         case .memory:
-            Label(Fmt.percent(model.memoryFraction), systemImage: symbol)
+            Label(Fmt.percent(model.menuBarMemory), systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
         }
@@ -114,31 +176,16 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandMenu(L("扫描", "Scan")) {
-            Button(L("智能扫描", "Smart Scan")) {
-                openWindow(id: "main")
-                model.selection = .overview
-                model.runSmartScan()
-            }
+            Button(L("智能扫描", "Smart Scan")) { MenuCommand.smartScan.perform(model: model) { openWindow(id: "main") } }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(model.smartScan == .running)
             Divider()
-            Button(L("扫描系统垃圾", "Scan System Junk")) {
-                openWindow(id: "main")
-                model.selection = .junk
-                Task { await model.junk.scan() }
-            }
-            Button(L("查找大文件", "Find Large Files")) {
-                openWindow(id: "main")
-                model.selection = .largeFiles
-                Task { await model.large.scan(thresholdMB: prefs.largeFileThresholdMB) }
-            }
+            Button(L("扫描系统垃圾", "Scan System Junk")) { MenuCommand.scanJunk.perform(model: model) { openWindow(id: "main") } }
+            Button(L("查找大文件", "Find Large Files")) { MenuCommand.findLarge.perform(model: model) { openWindow(id: "main") } }
         }
         CommandGroup(before: .sidebar) {
             ForEach(AppSection.allCases) { section in
-                Button(section.title) {
-                    openWindow(id: "main")
-                    model.selection = section
-                }
+                Button(section.title) { MenuCommand.section(section).perform(model: model) { openWindow(id: "main") } }
                 .keyboardShortcut(section.shortcut)
             }
             Divider()
@@ -153,6 +200,74 @@ struct AppCommands: Commands {
             Link(L("建议新功能…", "Suggest a Feature…"), destination: Feedback.featureRequestURL())
             Divider()
             Link(L("在 GitHub 上查看反馈", "View Feedback on GitHub"), destination: Feedback.allIssuesURL)
+        }
+    }
+}
+
+/// 菜单里的命令（扫描、切换页面、帮助）。界面进程自己的菜单和 agent 的小菜单（界面闲着退出后只剩它）用同一份：
+/// agent 把选中的命令名经签过名的 run 消息（或启动参数 --run）交给界面，界面在这里照做。
+/// 只认下面这几个名字，做的事也只有打开窗口、开始扫描、打开反馈网页，伪造的消息做不出删除之类的操作。
+enum MenuCommand: Equatable {
+    case smartScan, scanJunk, findLarge
+    case section(AppSection)
+    case reportProblem, suggestFeature, viewFeedback
+
+    init?(name: String) {
+        switch name {
+        case "smartScan": self = .smartScan
+        case "scanJunk": self = .scanJunk
+        case "findLarge": self = .findLarge
+        case "feedback.bug": self = .reportProblem
+        case "feedback.feature": self = .suggestFeature
+        case "feedback.all": self = .viewFeedback
+        default:
+            guard name.hasPrefix("section."), let section = AppSection(rawValue: String(name.dropFirst("section.".count))) else { return nil }
+            self = .section(section)
+        }
+    }
+
+    /// 和 init(name:) 对应（agent 的菜单里用这些名字，有测试核对）。
+    var name: String {
+        switch self {
+        case .smartScan: return "smartScan"
+        case .scanJunk: return "scanJunk"
+        case .findLarge: return "findLarge"
+        case .section(let s): return "section." + s.rawValue
+        case .reportProblem: return "feedback.bug"
+        case .suggestFeature: return "feedback.feature"
+        case .viewFeedback: return "feedback.all"
+        }
+    }
+
+    /// 要不要打开主窗口（反馈命令只开网页）。
+    var opensMainWindow: Bool {
+        switch self {
+        case .reportProblem, .suggestFeature, .viewFeedback: return false
+        default: return true
+        }
+    }
+
+    @MainActor
+    func perform(model: AppModel, openMain: () -> Void) {
+        switch self {
+        case .smartScan:
+            openMain()
+            model.selection = .overview
+            if model.smartScan != .running { model.runSmartScan() }
+        case .scanJunk:
+            openMain()
+            model.selection = .junk
+            Task { await model.junk.scan() }
+        case .findLarge:
+            openMain()
+            model.selection = .largeFiles
+            Task { await model.large.scan(thresholdMB: model.prefs.largeFileThresholdMB) }
+        case .section(let section):
+            openMain()
+            model.selection = section
+        case .reportProblem: NSWorkspace.shared.open(Feedback.bugReportURL())
+        case .suggestFeature: NSWorkspace.shared.open(Feedback.featureRequestURL())
+        case .viewFeedback: NSWorkspace.shared.open(Feedback.allIssuesURL)
         }
     }
 }

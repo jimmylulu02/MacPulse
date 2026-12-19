@@ -21,6 +21,10 @@ scripts/build_app.sh
 open build/MacPulse.app
 ```
 
+`scripts/build_app.sh --clean-build` also deletes the SwiftPM `.build` folder afterwards.
+
+The menu bar icon is drawn by a small always-running helper (`Agent/MacPulseAgent.m`, AppKit only). The full app (`Contents/MacOS/MacPulseUI`) starts when you click the icon or open MacPulse, and quits about 10 seconds after its windows and panel are closed. It saves what you were looking at and picks it up next time.
+
 ## Feedback
 
 Use Settings › Feedback or the Help menu in MacPulse, or open an [issue](https://github.com/jimmylulu02/MacPulse/issues/new/choose).
@@ -55,6 +59,10 @@ MIT
 scripts/build_app.sh
 open build/MacPulse.app
 ```
+
+加 `--clean-build` 会在打包后删掉 SwiftPM 的 `.build` 文件夹。
+
+菜单栏图标由一个常驻的小程序画（`Agent/MacPulseAgent.m`，只用 AppKit）；点图标或打开 MacPulse 时才启动完整的应用（`Contents/MacOS/MacPulseUI`），窗口和面板都关上后约 10 秒自动退出，看到哪里、扫描结果都会留着，下次打开接着用。
 
 ### 反馈
 

@@ -45,26 +45,32 @@ enum LargeFileScan {
                       at: url, includingPropertiesForKeys: Array(keys),
                       options: [.skipsPackageDescendants], errorHandler: { _, _ in true }
                   ) else { continue }
-            while !Task.isCancelled, let entry = iterator.nextObject() as? URL {
-                let path = entry.path
-                if excludedNames.contains(entry.lastPathComponent),
-                   excludedPaths.contains(FileTree.entryURL(entry).path) {
-                    iterator.skipDescendants()
-                    continue
+            // 逐项清掉枚举器留下的自动释放对象，扫描整个主目录时内存不会一路涨上去
+            while !Task.isCancelled {
+                let more = autoreleasepool { () -> Bool in
+                    guard let entry = iterator.nextObject() as? URL else { return false }
+                    let path = entry.path
+                    if excludedNames.contains(entry.lastPathComponent),
+                       excludedPaths.contains(FileTree.entryURL(entry).path) {
+                        iterator.skipDescendants()
+                        return true
+                    }
+                    guard let attributes = try? entry.resourceValues(forKeys: keys),
+                          attributes.isRegularFile == true, attributes.isSymbolicLink != true else { return true }
+                    filesVisited += 1
+                    if let size = attributes.totalFileAllocatedSize, size >= 0, UInt64(size) >= minimumSize,
+                       isMaterializedFile(entry), includedPaths.insert(path).inserted {
+                        bytesFound += UInt64(size)
+                        results.append(LargeFile(url: entry, size: UInt64(size), modified: attributes.contentModificationDate,
+                                                 lastOpened: attributes.contentAccessDate, kind: kind(for: entry)))
+                    }
+                    if filesVisited.isMultiple(of: 2_000) {
+                        progress?(ScanProgress(phase: tr("正在查找大文件", "Finding large files"), currentPath: path,
+                                               fractionCompleted: nil, bytesFound: bytesFound))
+                    }
+                    return true
                 }
-                guard let attributes = try? entry.resourceValues(forKeys: keys),
-                      attributes.isRegularFile == true, attributes.isSymbolicLink != true else { continue }
-                filesVisited += 1
-                if let size = attributes.totalFileAllocatedSize, size >= 0, UInt64(size) >= minimumSize,
-                   isMaterializedFile(entry), includedPaths.insert(path).inserted {
-                    bytesFound += UInt64(size)
-                    results.append(LargeFile(url: entry, size: UInt64(size), modified: attributes.contentModificationDate,
-                                             lastOpened: attributes.contentAccessDate, kind: kind(for: entry)))
-                }
-                if filesVisited.isMultiple(of: 2_000) {
-                    progress?(ScanProgress(phase: tr("正在查找大文件", "Finding large files"), currentPath: path,
-                                           fractionCompleted: nil, bytesFound: bytesFound))
-                }
+                if !more { break }
             }
         }
         return results.sorted { $0.size == $1.size ? $0.url.path < $1.url.path : $0.size > $1.size }
