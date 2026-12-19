@@ -11,6 +11,8 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
+    /// 拆成两个进程后，面板是自己做的窗口，关面板用这个（MenuBarExtra 里是 dismiss）。
+    @Environment(\.closePanel) private var closePanel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 换页时，「AI 额度」「测速」两个玻璃按钮变形成子页左上角的返回按钮（同一个 glassEffectID）。
     @Namespace private var glass
@@ -230,9 +232,14 @@ struct MenuBarPanel: View {
             Spacer()
             Menu {
                 Button(L("设置…", "Settings…")) {
-                    NSApp.activate()
-                    openSettings()
-                    dismiss()
+                    if AgentLink.isSplit {
+                        WindowOpener.showSettings()
+                        closePanel()
+                    } else {
+                        NSApp.activate()
+                        openSettings()
+                        dismiss()
+                    }
                 }
                 Divider()
                 Button(L("退出 MacPulse", "Quit MacPulse")) { NSApp.terminate(nil) }
@@ -276,6 +283,11 @@ struct MenuBarPanel: View {
 
     /// 打开主窗口并收起面板：面板的层级比普通窗口高，不收起就一直挡在主窗口上面。
     private func showMain() {
+        if AgentLink.isSplit {
+            WindowOpener.openMain()
+            closePanel()
+            return
+        }
         openWindow(id: "main")
         NSApp.activate()
         dismiss()

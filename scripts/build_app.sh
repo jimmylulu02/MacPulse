@@ -35,7 +35,7 @@ if [ "$CLEAN" = 1 ] && [ -L .build ]; then
   echo "拒绝继续：.build 是符号链接，--clean-build 不删它。" >&2
   exit 1
 fi
-for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.dSYM build/obj build/AppIcon.iconset \
+for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.dSYM build/obj build/MacPulseAgent build/AppIcon.iconset \
             Resources Resources/AppIcon.icns; do
   if [ -L "$path" ]; then
     echo "拒绝继续：$path 是符号链接，可能指向仓库外。请先移走它。" >&2
@@ -102,6 +102,14 @@ fi
 # 「测速时退出」自检只能出现在调试版里（含有或没能检查都会停下）
 bash scripts/check_no_drill.sh "$BIN"
 
+# 菜单栏常驻进程（agent）：纯 Objective-C + AppKit，约 70 KB，平时只有它在跑（见 Agent/MacPulseAgent.m）。
+# 它是应用包的 CFBundleExecutable（Contents/MacOS/MacPulse）；完整的 SwiftUI 界面是 Contents/MacOS/MacPulseUI，按需启动。
+AGENT_BIN="$ROOT/build/MacPulseAgent"
+clang -fobjc-arc -Os -Wall -Werror -mmacosx-version-min="$(grep -o 'macOS("[0-9.]*")' Package.swift | head -1 | sed 's/.*("\(.*\)")/\1/')" \
+  -framework AppKit -framework IOKit -Wl,-dead_strip \
+  "$ROOT/Agent/MacPulseAgent.m" -o "$AGENT_BIN"
+strip -x "$AGENT_BIN"
+
 # 图标已经提交在仓库里；没有时才现画（直接写 Resources/AppIcon.icns，不留中间文件）
 if [ ! -f Resources/AppIcon.icns ]; then
   swift scripts/make_icon.swift "$PWD" >/dev/null
@@ -129,7 +137,9 @@ done
 # 旧版本留下的没去符号的整份程序（约 4.5 MB），现在改成更小的 dSYM
 rm -rf "./$STAGE" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources/en.lproj" "$STAGE/Contents/Resources/zh-Hans.lproj"
-cp "$BIN" "$STAGE/Contents/MacOS/MacPulse"
+cp "$AGENT_BIN" "$STAGE/Contents/MacOS/MacPulse"
+rm -f "$AGENT_BIN"
+cp "$BIN" "$STAGE/Contents/MacOS/MacPulseUI"
 # 去掉符号表（只影响崩溃报告里的函数名）。去之前把符号表单独存成 dSYM，用 atos 对照：
 # 没有 -g，dSYM 里没有行号信息，只有函数名（dsymutil 会提示 no debug symbols，属正常）；
 # 它不带程序代码，比留一整份没去符号的程序小（2.7 MB 对 4.5 MB，压缩后约 0.5 MB 对 2.4 MB）。去符号不改 UUID，两份对得上。
@@ -140,7 +150,7 @@ if [ "$COMPRESS" = 1 ]; then
 else
   mv "$DSYM.tmp" "$DSYM"
 fi
-strip "$STAGE/Contents/MacOS/MacPulse"
+strip "$STAGE/Contents/MacOS/MacPulseUI"
 # 中间文件（约 19 MB）默认不留；MACPULSE_KEEP_OBJ=1 时保留，方便排查编译问题
 if [ "${MACPULSE_KEEP_OBJ:-0}" != "1" ]; then
   rm -rf ./obj
@@ -176,12 +186,14 @@ PLIST
 # 先签名，再用 APFS 透明压缩存放：签名会重写程序文件（写出来的是不压缩的），所以压缩放在签名之后。
 # 压缩只改磁盘上怎么存，读出来的内容一字不差，签名照样有效。
 # 不能直接 ditto：在 APFS 上它默认克隆文件，什么也不压缩，所以加 --noclone。
+# 先签里面的界面程序（用同一个标识），再签整个应用包
+codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID" "$STAGE/Contents/MacOS/MacPulseUI"
 codesign --force --sign - --timestamp=none "$STAGE"
 rm -rf "./$APP"
 if [ "$COMPRESS" = 1 ]; then
   ditto --noclone --hfsCompression "$STAGE" "$APP"
   rm -rf "./$STAGE"
-  FLAGS_LINE="$(ls -lO "$APP/Contents/MacOS/MacPulse")"
+  FLAGS_LINE="$(ls -lO "$APP/Contents/MacOS/MacPulseUI")"
   if [[ "$FLAGS_LINE" != *compressed* ]]; then
     echo "拒绝继续：程序文件没有被压缩（这个磁盘可能不支持 APFS 透明压缩），可加 --no-compress。" >&2
     exit 1

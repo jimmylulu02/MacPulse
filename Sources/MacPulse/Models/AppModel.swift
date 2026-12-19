@@ -204,9 +204,24 @@ final class AppModel {
     func start() {
         guard loop == nil else { return }
         QuitDrill.startIfOn(speed)
-        loop = Task { [weak self] in
-            await self?.runLoop()
+        var restoredSecurity = false
+        if AgentLink.isSplit, let handoff = AgentLink.handoff {
+            // agent 记下的最近读数接到图表前面；上次退出时存下的界面状态读回来（读完文件就删掉）
+            restoreHistory(handoff.history)
+            if let saved = SessionStore.load(key: handoff.key) {
+                restoredSecurity = saved.security != nil
+                restoreSession(saved)
+            }
         }
+        loop = Task { [weak self] in
+            await self?.runLoop(checkSecurity: !restoredSecurity)
+        }
+    }
+
+    /// 在应用刚开始启动时先读一次（不用结果）：CPU 占用、网速、磁盘读写都是和上一次读数比出来的，
+    /// 界面进程按需启动，没有这一次，第一次读数的 CPU 总是 0%、网速总是 0。
+    nonisolated static func primeSampler(_ monitor: SystemMonitor) {
+        DispatchQueue.global(qos: .userInitiated).async { _ = monitor.sample() }
     }
 
     /// 两次采样之间的间隔：有看得见的窗口或面板时按设置，只有菜单栏图标时至少 5 秒。
@@ -214,10 +229,11 @@ final class AppModel {
         showsLiveReadings ? prefs.refreshInterval : max(5, prefs.refreshInterval)
     }
 
-    private func runLoop() async {
+    private func runLoop(checkSecurity: Bool = true) async {
         let monitor = self.monitor
         info = await Task.detached(priority: .utility) { monitor.systemInfo() }.value
-        Task { await refreshSecurity() }
+        // 以前整个应用只在启动时查一次安全设置；界面进程会退出、再打开，恢复了上次的结果就不再查
+        if checkSecurity { Task { await refreshSecurity() } }
         var woken = false
         while !Task.isCancelled {
             // 照原来的节奏：每 0.4 秒看一次到没到时间（所以实际间隔是设置值再多 0～0.4 秒）。
@@ -490,7 +506,8 @@ final class AppModel {
                                         actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.firewall))
             }
         }
-        let risky = launch.items.filter { !$0.risks.isEmpty }.count
+        // 这次运行还没扫描过启动项时，用菜单栏常驻进程记住的上一次结果
+        let risky = launch.loaded ? launch.items.filter { !$0.risks.isEmpty }.count : (carriedRiskyLaunchItems ?? 0)
         if risky > 0 {
             list.append(HealthIssue(id: "launch", severity: .warning,
                                     title: L("\(risky) 个启动项需要检查", "\(risky) startup items to review"),
@@ -509,6 +526,103 @@ final class AppModel {
     }
 
     var attentionCount: Int { issues.filter { $0.severity != .info }.count }
+
+    /// 上一个界面进程扫描到的「需要检查的启动项」个数（由菜单栏常驻进程转交）；nil：不知道。
+    @ObservationIgnored var carriedRiskyLaunchItems: Int? = AgentLink.launch.risky
+
+    /// 需要检查的启动项个数；这次运行还没扫描过（也没恢复）时是 -1。
+    var riskyLaunchItemsIfKnown: Int { launch.loaded ? launch.items.filter { !$0.risks.isEmpty }.count : -1 }
+
+    /// 安全检查里关着的项目数（SIP、Gatekeeper、FileVault、防火墙）；还没查完时是 -1。
+    var securityIssueCount: Int {
+        guard let s = security else { return -1 }
+        return [s.sipEnabled, s.gatekeeperEnabled, s.fileVaultOn, s.firewallEnabled].filter { $0 == false }.count
+    }
+
+    /// 有没有不能被打断的长任务在跑：扫描、清理、卸载、维护、测速、AI 额度查询等。
+    /// 界面进程在窗口和面板都关了以后，要等这些都结束才退出。
+    var hasLongTask: Bool {
+        smartScan == .running || securityLoading
+            || junk.phase == .scanning || junk.phase == .cleaning
+            || large.scanning || large.removing
+            || space.scanning || space.removing
+            || apps.loading || apps.uninstalling || apps.loadingLeftovers
+            || launch.loading || launch.isRemoving
+            || !maintenance.running.isEmpty
+            || speed.running || ai.isBusy
+    }
+
+    /// 正在等用户确认的操作（删除、卸载、结束进程的确认框）。这种半截的操作不存盘：有它时界面不退出。
+    var pendingConfirmation: String? {
+        if ui.junkConfirmPermanent { return "junk" }
+        if ui.largeConfirmDelete { return "large files" }
+        if ui.spacePendingDelete != nil { return "space lens" }
+        if ui.uninstallConfirmQuit { return "uninstall" }
+        if ui.launchPendingRemove != nil { return "startup item" }
+        if ui.processActionPending != nil { return "process" }
+        return nil
+    }
+
+    // MARK: 界面进程退出、重新打开（见 SessionStore）
+
+    func sessionSnapshot(now: Date = Date()) -> SessionSnapshot {
+        var finished: Date?
+        if case .finished(let d) = smartScan { finished = d }
+        let page: String
+        switch panelPage {
+        case .status: page = "status"
+        case .ai: page = "ai"
+        case .speed: page = "speed"
+        }
+        return SessionSnapshot(
+            savedAt: now, selection: selection?.rawValue, panelPage: page,
+            processSort: processSort == .memory ? "memory" : "cpu", smartScanFinished: finished,
+            security: security.map(SessionSnapshot.Security.init), junk: junk.sessionState(), large: large.sessionState(),
+            space: space.sessionState(), apps: apps.sessionState(), launch: launch.sessionState(),
+            maintenance: maintenance.sessionState(), junkExpanded: ui.junkExpanded.map(\.rawValue),
+            maintenanceExpanded: ui.maintenanceExpandedOutput.map(\.rawValue),
+            speedError: speed.sessionError, speedOnlyWiFi: speed.onlyWiFi,
+            aiAnswered: ai.sessionAnswered(now: now), aiRefreshedForReset: ai.sessionRefreshedForReset())
+    }
+
+    func restoreSession(_ s: SessionSnapshot) {
+        selection = s.selection.flatMap(AppSection.init(rawValue:)) ?? selection
+        switch s.panelPage {
+        case "ai": panelPage = .ai
+        case "speed": panelPage = .speed
+        default: panelPage = .status
+        }
+        processSort = s.processSort == "memory" ? .memory : .cpu
+        if let d = s.smartScanFinished { smartScan = .finished(d) }
+        if let sec = s.security, security == nil { security = sec.status }
+        if let j = s.junk { junk.restore(j) }
+        if let l = s.large { large.restore(l) }
+        if let sp = s.space { space.restore(sp) }
+        if let a = s.apps { apps.restore(a) }
+        if let l = s.launch { Task { await launch.restore(l) } }
+        maintenance.restore(s.maintenance)
+        ui.junkExpanded = Set(s.junkExpanded.compactMap(JunkCategory.init(rawValue:)))
+        ui.maintenanceExpandedOutput = Set(s.maintenanceExpanded.compactMap(MaintenanceTask.init(rawValue:)))
+        speed.restoreSession(error: s.speedError, onlyWiFi: s.speedOnlyWiFi)
+        ai.restoreSession(answered: s.aiAnswered, refreshedForReset: s.aiRefreshedForReset)
+    }
+
+    /// agent 交来的历史读数接在图表前面（编号从 1 起，之后的读数接着编）。
+    func restoreHistory(_ points: [HistoryCodec.Point]) {
+        guard history.isEmpty, !points.isEmpty else { return }
+        history = points.suffix(Self.historyLimit).enumerated().map { i, p in
+            HistoryPoint(id: i + 1, date: Date(timeIntervalSince1970: p.date), cpu: p.cpu, cpuUser: p.user, cpuSystem: p.system,
+                         memory: p.memory, download: p.download, upload: p.upload, diskRead: p.diskRead, diskWrite: p.diskWrite, gpu: p.gpu)
+        }
+        historyCounter = history.count
+    }
+
+    /// 退出时交还给 agent 的历史读数。
+    func historyForHandoff() -> [HistoryCodec.Point] {
+        history.suffix(Self.historyLimit).map {
+            ($0.date.timeIntervalSince1970, $0.cpu, $0.cpuUser, $0.cpuSystem, $0.memory, $0.download, $0.upload, $0.diskRead, $0.diskWrite, $0.gpu)
+        }
+    }
 
     // MARK: 动作
 

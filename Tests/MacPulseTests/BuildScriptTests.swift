@@ -31,7 +31,7 @@ private func position(of needle: String, in text: String) -> String.Index? {
     #expect(script.contains("MACPULSE_KEEP_OBJ:-0}\" != \"1\""))
     // 去符号前把符号表存成 dSYM，对照崩溃报告
     let dsym = try #require(position(of: "dsymutil \"$BIN\"", in: script))
-    let strip = try #require(position(of: "strip \"$STAGE/Contents/MacOS/MacPulse\"", in: script))
+    let strip = try #require(position(of: "strip \"$STAGE/Contents/MacOS/MacPulseUI\"", in: script))
     #expect(dsym < strip)
     #expect(script.contains("--clean-build"))
     // 试运行的副本可以换 bundle id，不碰正式版的设置

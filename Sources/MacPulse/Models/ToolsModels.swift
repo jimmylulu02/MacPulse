@@ -443,3 +443,47 @@ final class SpeedTestModel {
         }
     }
 }
+
+// MARK: - 界面进程退出前保存、重新打开后恢复（见 SessionStore）
+
+extension AIQuotaModel {
+    /// 每个来源上次查到结果的时间（换算成钟表时间）：重新打开后一分钟内照样不重复查。
+    func sessionAnswered(now: Date = Date()) -> [String: Date] {
+        let current = clock()
+        var out: [String: Date] = [:]
+        for (provider, at) in answeredAt {
+            let ago = current - at
+            out[provider.rawValue] = now.addingTimeInterval(-(Double(ago.components.seconds) + Double(ago.components.attoseconds) / 1e18))
+        }
+        return out
+    }
+
+    func sessionRefreshedForReset() -> [String: Date] {
+        Dictionary(uniqueKeysWithValues: refreshedForReset.map { ($0.key.rawValue, $0.value) })
+    }
+
+    func restoreSession(answered: [String: Date], refreshedForReset reset: [String: Date], now: Date = Date()) {
+        let current = clock()
+        for (raw, date) in answered {
+            guard let provider = AIProvider(rawValue: raw), answeredAt[provider] == nil else { continue }
+            // 时间在将来（改过系统时间）就不认，照常查
+            let ago = now.timeIntervalSince(date)
+            guard ago >= 0, ago.isFinite else { continue }
+            answeredAt[provider] = current - .milliseconds(Int64(min(ago, 86_400) * 1000))
+        }
+        for (raw, date) in reset {
+            guard let provider = AIProvider(rawValue: raw), refreshedForReset[provider] == nil else { continue }
+            refreshedForReset[provider] = date
+        }
+    }
+}
+
+extension SpeedTestModel {
+    var sessionError: String? { errorMessage }
+
+    func restoreSession(error: String?, onlyWiFi only: Bool) {
+        guard !running else { return }
+        if errorMessage == nil { errorMessage = error }
+        onlyWiFi = only
+    }
+}

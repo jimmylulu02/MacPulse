@@ -683,6 +683,8 @@ final class LaunchItemsModel {
     }
 
     private var removing: Set<String> = []
+    /// 正在删除某个启动项（界面进程这时不能自己退出）。
+    var isRemoving: Bool { !removing.isEmpty }
 
     func remove(_ item: LaunchItem) async {
         guard !removing.contains(item.id) else { return }
@@ -718,5 +720,150 @@ final class MaintenanceModel {
         let outcome = await Task.detached(priority: .userInitiated) { await MaintenanceRunner.run(task) }.value
         records[task] = Record(outcome: outcome, date: Date())
         running.remove(task)
+    }
+}
+
+// MARK: - 界面进程退出前保存、重新打开后恢复（见 SessionStore）
+//
+// 扫描结果和扫描时记下的文件身份一起存、一起恢复：恢复后删除、卸载前照旧逐项核对身份，
+// 对不上或没有记录的一律拒绝（和一直开着时一样）。
+
+extension JunkModel {
+    func sessionState() -> SessionSnapshot.Junk? {
+        guard let r = result else { return nil }
+        return SessionSnapshot.Junk(items: r.items.map(SessionSnapshot.JunkEntry.init),
+                                    issues: r.issues.map { SessionSnapshot.Issue(path: $0.path, reason: $0.reason) },
+                                    selected: Array(selected), identities: SessionSnapshot.Identity.list(identities),
+                                    lastRemoval: lastRemoval.map(SessionSnapshot.Removal.init), movedToTrash: lastRemovalMovedToTrash)
+    }
+
+    func restore(_ s: SessionSnapshot.Junk) {
+        guard phase == .idle, result == nil else { return }
+        let items = s.items.compactMap(\.item)
+        result = JunkScanResult(items: items, issues: s.issues.map { ScanIssue(path: $0.path, reason: $0.reason) })
+        identities = SessionSnapshot.Identity.map(s.identities)
+        selected = Set(s.selected).intersection(items.map(\.id))
+        lastRemoval = s.lastRemoval?.result
+        lastRemovalMovedToTrash = s.movedToTrash
+        phase = .results
+    }
+}
+
+extension LargeFilesModel {
+    func sessionState() -> SessionSnapshot.Large? {
+        guard scanned else { return nil }
+        let first = sortOrder.first
+        return SessionSnapshot.Large(files: files.map(SessionSnapshot.LargeEntry.init), selection: Array(selection),
+                                     kind: kindFilter?.rawValue, onlyOld: onlyUnopenedForAYear,
+                                     sortBySize: first.map { $0.keyPath == \LargeFile.size } ?? true,
+                                     ascending: first?.order == .forward, threshold: thresholdMB,
+                                     identities: SessionSnapshot.Identity.list(identities),
+                                     lastRemoval: lastRemoval.map(SessionSnapshot.Removal.init))
+    }
+
+    func restore(_ s: SessionSnapshot.Large) {
+        guard !scanning, !scanned else { return }
+        files = s.files.map(\.file)
+        selection = Set(s.selection).intersection(files.map(\.id))
+        kindFilter = s.kind.flatMap(FileKind.init(rawValue:))
+        onlyUnopenedForAYear = s.onlyOld
+        let order: SortOrder = s.ascending ? .forward : .reverse
+        sortOrder = [s.sortBySize ? KeyPathComparator(\LargeFile.size, order: order)
+                                  : KeyPathComparator(\LargeFile.url.lastPathComponent, order: order)]
+        thresholdMB = s.threshold
+        identities = SessionSnapshot.Identity.map(s.identities)
+        lastRemoval = s.lastRemoval?.result
+        scanned = true
+    }
+}
+
+extension SpaceLensModel {
+    func sessionState() -> SessionSnapshot.Space? {
+        guard node != nil || lastRemoval != nil, !trail.isEmpty else { return nil }
+        return SessionSnapshot.Space(trail: trail.map(SavedURL.init), node: node.map(SessionSnapshot.Node.init),
+                                     identities: SessionSnapshot.Identity.list(identities),
+                                     lastRemoval: lastRemoval.map(SessionSnapshot.Removal.init))
+    }
+
+    /// 只恢复当时显示的这一层；再往下走时重新分析（目录大小缓存不存，第一次会慢一点）。
+    func restore(_ s: SessionSnapshot.Space) {
+        guard !scanning, node == nil, trail.isEmpty else { return }
+        trail = s.trail.map(\.url)
+        node = s.node?.node
+        identities = SessionSnapshot.Identity.map(s.identities)
+        lastRemoval = s.lastRemoval?.result
+    }
+}
+
+extension UninstallerModel {
+    func sessionState() -> SessionSnapshot.Apps? {
+        guard loaded || selectedID != nil || lastRemoval != nil else { return nil }
+        return SessionSnapshot.Apps(apps: apps.map(SessionSnapshot.AppEntry.init),
+                                    identities: SessionSnapshot.Identity.list(appIdentities), loaded: loaded,
+                                    search: search, sort: sort.rawValue, selectedID: selectedID,
+                                    leftovers: leftovers.map(SessionSnapshot.LeftoverEntry.init),
+                                    leftoverSelection: Array(leftoverSelection), sharedWarning: sharedIdentifierWarning,
+                                    lastRemoval: lastRemoval.map(SessionSnapshot.Removal.init),
+                                    lastRemovedAppName: lastRemovedAppName, quitFailedAppName: quitFailedAppName)
+    }
+
+    func restore(_ s: SessionSnapshot.Apps) {
+        guard !loading, !loaded, apps.isEmpty else { return }
+        apps = s.apps.map(\.app)
+        appIdentities = SessionSnapshot.Identity.map(s.identities)
+        loaded = s.loaded
+        search = s.search
+        sort = AppSort(rawValue: s.sort) ?? .name
+        lastRemoval = s.lastRemoval?.result
+        lastRemovedAppName = s.lastRemovedAppName
+        // 选中应用的残留不照搬存下来的清单（残留删除前不逐项核对身份，清单可能已过时）：
+        // 和「重新读取」一样重新找一遍，用户之前的勾选按同样的规则带过来
+        if let id = s.selectedID, let app = apps.first(where: { $0.id == id }) {
+            let carry = CarrySnapshot(appID: id, previousApp: app, ids: Set(s.leftovers.map(\.leftover.id)),
+                                      selection: Set(s.leftoverSelection), hadLeftovers: true)
+            let failedName = s.quitFailedAppName
+            selectedID = id
+            loadingLeftovers = true
+            Task {
+                let generation = leftoverGeneration + 1
+                await select(id)
+                applyCarry(carry, selectGeneration: generation)
+                if selectedID == id, quitFailedAppName == nil { quitFailedAppName = failedName }
+            }
+        }
+    }
+}
+
+extension LaunchItemsModel {
+    func sessionState() -> SessionSnapshot.Launch? {
+        guard loaded else { return nil }
+        return SessionSnapshot.Launch(items: items.map(SessionSnapshot.LaunchEntry.init), errorMessage: errorMessage)
+    }
+
+    /// 启动项属于哪个应用按现在的语言重新算（在后台，很快）；删除前照旧重新读一遍 plist 核对。
+    func restore(_ s: SessionSnapshot.Launch) async {
+        guard !loading, !loaded else { return }
+        loading = true
+        await show(s.items.compactMap(\.item))
+        errorMessage = s.errorMessage
+        loading = false
+        loaded = true
+    }
+}
+
+extension MaintenanceModel {
+    func sessionState() -> [SessionSnapshot.Maintenance] {
+        records.map { SessionSnapshot.Maintenance(task: $0.key.rawValue, succeeded: $0.value.outcome.succeeded,
+                                                  cancelled: $0.value.outcome.cancelledByUser,
+                                                  output: $0.value.outcome.output, date: $0.value.date) }
+    }
+
+    func restore(_ list: [SessionSnapshot.Maintenance]) {
+        guard records.isEmpty, running.isEmpty else { return }
+        for m in list {
+            guard let task = MaintenanceTask(rawValue: m.task) else { continue }
+            records[task] = Record(outcome: MaintenanceOutcome(task: task, succeeded: m.succeeded, cancelledByUser: m.cancelled,
+                                                               output: m.output), date: m.date)
+        }
     }
 }
