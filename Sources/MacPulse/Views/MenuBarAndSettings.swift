@@ -39,12 +39,9 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 320)
-        .onDisappear {
-            model.setPanelVisible(false)
-            model.panelPage = .status
-        }
-        // 看不看得见只听面板窗口的遮挡状态（同主窗口）
-        .onWindowVisibilityChange { model.setPanelVisible($0) }
+        .onDisappear { model.panelPage = .status }
+        // 看不看得见只听面板窗口的遮挡状态（同主窗口；收起再打开时同一个探针照实再报）
+        .onWindowVisibilityChange { model.reportPanel(probe: $0, visible: $1) }
         .environment(\.liveReadings, model.panelVisible)
     }
 

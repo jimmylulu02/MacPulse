@@ -8,9 +8,8 @@ import Testing
 private let historyKey = "speedTestHistory"
 
 @MainActor
-private func makeDefaults() throws -> (UserDefaults, String) {
-    let suite = "MacPulseTests.speed.\(UUID().uuidString)"
-    return (try #require(UserDefaults(suiteName: suite)), suite)
+private func makeDefaults() -> UserDefaults {
+    MemoryDefaults()
 }
 
 @MainActor
@@ -28,8 +27,7 @@ private let waitsForCancel: SpeedTestModel.Runner = { _, _ in
 
 @MainActor
 @Test func clearingHistoryWhileTestingDropsTheShownResult() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let old = SpeedTestModel.Record(date: Date(timeIntervalSince1970: 1_000), download: 100e6, upload: 20e6, rpm: 900,
                                     latency: 20, connection: "wifi", interface: "en0")
     defaults.set(try JSONEncoder().encode([old]), forKey: historyKey)
@@ -54,8 +52,7 @@ private let waitsForCancel: SpeedTestModel.Runner = { _, _ in
 
 @MainActor
 @Test func clearingHistoryWhenIdleDropsTheShownResult() throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let old = SpeedTestModel.Record(date: Date(timeIntervalSince1970: 1_000), download: 50e6, upload: 10e6, rpm: nil,
                                     latency: nil, connection: "wired", interface: "en7")
     defaults.set(try JSONEncoder().encode([old]), forKey: historyKey)
@@ -69,8 +66,7 @@ private let waitsForCancel: SpeedTestModel.Runner = { _, _ in
 
 @MainActor
 @Test func aFinishedTestIsShownAndSaved() async throws {
-    let (defaults, suite) = try makeDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeDefaults()
     let measured = SpeedTestResult(downloadBitsPerSecond: 300e6, uploadBitsPerSecond: 40e6, responsivenessRPM: 1200,
                                    idleLatencyMilliseconds: 12, interfaceName: "en0", connection: .wifi,
                                    date: Date(timeIntervalSince1970: 2_000))

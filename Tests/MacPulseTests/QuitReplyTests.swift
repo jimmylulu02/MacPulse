@@ -42,7 +42,7 @@ private final class Counter: @unchecked Sendable {
 @MainActor
 @Test func noNewSpeedTestStartsAfterQuittingBegins() async {
     let runs = Counter()
-    let model = SpeedTestModel(defaults: UserDefaults(suiteName: "mp-quit-\(UUID().uuidString)")!,
+    let model = SpeedTestModel(defaults: MemoryDefaults(),
                                runner: { _, _ in runs.add(); return .failure(.cancelled) },
                                wifiReader: { nil })
     await model.stopAndWait(timeout: .milliseconds(100))
@@ -73,7 +73,7 @@ private final class Counter: @unchecked Sendable {
 @MainActor
 @Test func beginShutdownCancelsARunningSpeedTestRightAway() async {
     let cancelled = Counter()
-    let model = SpeedTestModel(defaults: UserDefaults(suiteName: "mp-quit-\(UUID().uuidString)")!,
+    let model = SpeedTestModel(defaults: MemoryDefaults(),
                                runner: { _, _ in
                                    // 等到被取消为止（最多 10 秒）
                                    for _ in 0..<1000 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }

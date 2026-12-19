@@ -1,12 +1,42 @@
 #!/bin/bash
 # 编译并拼装 build/MacPulse.app（只需要 Command Line Tools）。
-# 用法：scripts/build_app.sh
+# 用法：scripts/build_app.sh [--clean-build] [--no-compress]
+#   --clean-build  打包成功后删掉 SwiftPM 的 .build（几百 MB；之后 swift test 会重新编译）。
+#   --no-compress  不做 APFS 透明压缩（结果一样，只是占地多）。
+# 环境变量：
+#   MACPULSE_LTO=0         退回 swift build（见下）。
+#   MACPULSE_KEEP_OBJ=1    保留 build/obj 里的中间文件（约 19 MB），默认打包后删掉。
+#   MACPULSE_BUNDLE_ID=…   换一个 bundle id（例如 com.macpulse.smoketest.x），试运行的副本不碰正式版的设置。
+# 崩溃报告对照函数名：build/MacPulse.app.dSYM 是同一次编译的符号表（UUID 相同，约 0.5 MB），
+#   atos -o build/MacPulse.app.dSYM -arch arm64 -l <载入地址> <地址…>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd -P)"
 
+CLEAN=0; COMPRESS=1
+for arg in "$@"; do
+  case "$arg" in
+    --clean-build) CLEAN=1 ;;
+    --no-compress) COMPRESS=0 ;;
+    *) echo "不认识的参数：$arg（可用 --clean-build、--no-compress）" >&2; exit 2 ;;
+  esac
+done
+
+BUNDLE_ID="${MACPULSE_BUNDLE_ID:-com.macpulse.app}"
+# 只接受反向域名的写法（字母、数字、点、连字符），写进 Info.plist 前先核对
+if ! [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+  echo "拒绝继续：MACPULSE_BUNDLE_ID 不是合法的 bundle id：$BUNDLE_ID" >&2
+  exit 2
+fi
+
 # 只在仓库自己的 build/ 里删和建：build 或里面的产物如果是符号链接（可能指到别处），直接拒绝。
-for path in build build/MacPulse.app build/AppIcon.iconset Resources Resources/AppIcon.icns; do
+# --clean-build 要删 .build：它若是符号链接（可能指到别处）也拒绝
+if [ "$CLEAN" = 1 ] && [ -L .build ]; then
+  echo "拒绝继续：.build 是符号链接，--clean-build 不删它。" >&2
+  exit 1
+fi
+for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.dSYM build/obj build/AppIcon.iconset \
+            Resources Resources/AppIcon.icns; do
   if [ -L "$path" ]; then
     echo "拒绝继续：$path 是符号链接，可能指向仓库外。请先移走它。" >&2
     exit 1
@@ -21,16 +51,13 @@ fi
 # 正式版按体积优化：-Osize + 整个程序一起做链接时优化（LTO），再去掉符号表。
 # 程序文件从 6.2 MB 降到约 1.7 MB，界面和功能不变。
 # 遇到 LTO 相关的编译问题时，可以用 MACPULSE_LTO=0 scripts/build_app.sh 退回 swift build（同样 -Osize + 去符号，约 2.1 MB）。
+OBJ=build/obj
+# 上一次 LTO 编译留下的中间文件这次用不上（LTO 每次从头编译），先删掉
+rm -rf "./$OBJ"
 if [ "${MACPULSE_LTO:-1}" = "0" ]; then
   swift build -c release --product MacPulse
   BIN="$(swift build -c release --show-bin-path)/MacPulse"
 else
-  OBJ=build/obj
-  if [ -L "$OBJ" ]; then
-    echo "拒绝继续：$OBJ 是符号链接。" >&2
-    exit 1
-  fi
-  rm -rf "./$OBJ"
   mkdir -p "$OBJ"
   SDK="$(xcrun --show-sdk-path)"
   # 最低系统版本也从 Package.swift 读（platforms: [.macOS("26.0")]）
@@ -91,27 +118,45 @@ if [ "$(pwd -P)" != "$ROOT/build" ]; then
   exit 1
 fi
 APP=MacPulse.app
-if [ -L "$APP" ]; then
-  echo "拒绝继续：build/$APP 是符号链接。" >&2
-  exit 1
+STAGE=MacPulse.app.stage
+DSYM=MacPulse.app.dSYM
+for path in "$APP" "$STAGE" "$DSYM" "$DSYM.tmp" obj; do
+  if [ -L "$path" ]; then
+    echo "拒绝继续：build/$path 是符号链接。" >&2
+    exit 1
+  fi
+done
+# 旧版本留下的没去符号的整份程序（约 4.5 MB），现在改成更小的 dSYM
+rm -rf "./$STAGE" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
+mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources/en.lproj" "$STAGE/Contents/Resources/zh-Hans.lproj"
+cp "$BIN" "$STAGE/Contents/MacOS/MacPulse"
+# 去掉符号表（只影响崩溃报告里的函数名）。去之前把符号表单独存成 dSYM，用 atos 对照：
+# 没有 -g，dSYM 里没有行号信息，只有函数名（dsymutil 会提示 no debug symbols，属正常）；
+# 它不带程序代码，比留一整份没去符号的程序小（2.7 MB 对 4.5 MB，压缩后约 0.5 MB 对 2.4 MB）。去符号不改 UUID，两份对得上。
+dsymutil "$BIN" -o "$DSYM.tmp" 2> >(grep -v 'no debug symbols in executable' >&2)
+if [ "$COMPRESS" = 1 ]; then
+  ditto --noclone --hfsCompression "$DSYM.tmp" "$DSYM"
+  rm -rf "./$DSYM.tmp"
+else
+  mv "$DSYM.tmp" "$DSYM"
 fi
-rm -rf "./$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
-cp "$BIN" "$APP/Contents/MacOS/MacPulse"
-# 去掉符号表（只影响崩溃报告里的函数名；build/ 里留着带符号的原文件，可以用 atos 对照）
-strip "$APP/Contents/MacOS/MacPulse"
-cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
+strip "$STAGE/Contents/MacOS/MacPulse"
+# 中间文件（约 19 MB）默认不留；MACPULSE_KEEP_OBJ=1 时保留，方便排查编译问题
+if [ "${MACPULSE_KEEP_OBJ:-0}" != "1" ]; then
+  rm -rf ./obj
+fi
+cp "$ICON" "$STAGE/Contents/Resources/AppIcon.icns"
 # 空的语言目录让系统菜单（编辑、窗口…）能按所选语言显示
-: > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
-: > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+: > "$STAGE/Contents/Resources/en.lproj/InfoPlist.strings"
+: > "$STAGE/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 
-cat > "$APP/Contents/Info.plist" <<PLIST
+cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>MacPulse</string>
-  <key>CFBundleIdentifier</key><string>com.macpulse.app</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>MacPulse</string>
   <key>CFBundleDisplayName</key><string>MacPulse</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -128,5 +173,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - --timestamp=none "$APP"
+# 先签名，再用 APFS 透明压缩存放：签名会重写程序文件（写出来的是不压缩的），所以压缩放在签名之后。
+# 压缩只改磁盘上怎么存，读出来的内容一字不差，签名照样有效。
+# 不能直接 ditto：在 APFS 上它默认克隆文件，什么也不压缩，所以加 --noclone。
+codesign --force --sign - --timestamp=none "$STAGE"
+rm -rf "./$APP"
+if [ "$COMPRESS" = 1 ]; then
+  ditto --noclone --hfsCompression "$STAGE" "$APP"
+  rm -rf "./$STAGE"
+  FLAGS_LINE="$(ls -lO "$APP/Contents/MacOS/MacPulse")"
+  if [[ "$FLAGS_LINE" != *compressed* ]]; then
+    echo "拒绝继续：程序文件没有被压缩（这个磁盘可能不支持 APFS 透明压缩），可加 --no-compress。" >&2
+    exit 1
+  fi
+else
+  mv "$STAGE" "$APP"
+fi
+codesign --verify --strict "$APP"
+
+if [ "$CLEAN" = 1 ]; then
+  cd "$ROOT"
+  rm -rf ./.build
+fi
 echo "$ROOT/build/$APP"

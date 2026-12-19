@@ -7,9 +7,7 @@ import Testing
 
 @MainActor
 @Test func savedHistoryFollowsTheSameRulesAsNewResults() throws {
-    let suite = "mp-history-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = MemoryDefaults()
     let now = Date(timeIntervalSince1970: 1_797_240_000)
     let saved = [
         SpeedTestModel.Record(date: now, download: -5, upload: 100, rpm: 500, latency: 20, connection: "wifi", interface: "en0"),
@@ -35,9 +33,7 @@ import Testing
     let when = Date(timeIntervalSince1970: 0)
 
     func load(_ record: SpeedTestModel.Record) throws -> SpeedTestModel.Record? {
-        let suite = "mp-agree-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         defaults.set(try JSONEncoder().encode([record]), forKey: "speedTestHistory")
         let model = SpeedTestModel(defaults: defaults, runner: { _, _ in .failure(.cancelled) }, wifiReader: { nil })
         #expect(model.history.count <= 1)

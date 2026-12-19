@@ -46,10 +46,20 @@ enum ClaudeUsage {
                                 environment: environment(home: home), directory: SystemCommand.emptyDirectory)
                 .run(timeout: timeout, discardStandardError: true, terminateOnCancel: true, killAfterTimeout: true)
         }
-        guard let version = version(in: await run(["--version"], timeout: 10).output) else {
-            return .failure(.failed(unreadableMessage))
+        // 同一个文件的版本号只查一次（见 VersionCache）
+        let fileKey = VersionCache.Key(path: executable)
+        let installed: [Int]
+        if let fileKey, let known = versionCache.version(for: fileKey) {
+            installed = known
+        } else {
+            guard let parsed = version(in: await run(["--version"], timeout: 10).output) else {
+                return .failure(.failed(unreadableMessage))
+            }
+            installed = parsed
+            // 运行期间文件被换掉了就不记，下次重新查
+            if let fileKey, VersionCache.Key(path: executable) == fileKey { versionCache.store(parsed, for: fileKey) }
         }
-        guard !version.lexicographicallyPrecedes(minimumVersion) else {
+        guard !installed.lexicographicallyPrecedes(minimumVersion) else {
             return .failure(.failed(tr("Claude Code 版本过旧，请更新", "Claude Code is out of date. Update it.")))
         }
         // 没登录时它的退出码不是 0，内容照样有，所以不看退出码；读不出来就只是不显示套餐
@@ -61,6 +71,46 @@ enum ClaudeUsage {
         let result = await run(arguments, timeout: 30)
         guard result.succeeded else { return .failure(.failed(unreadableMessage)) }
         return parse(output: result.output, now: now, plan: account?.plan)
+    }
+
+    static let versionCache = VersionCache()
+
+    /// `claude --version` 的结果按文件记在内存里：同一个文件（路径、设备、inode、大小、修改时间、状态改变时间都没变）
+    /// 不再重复运行。实测每次 --version 都要启动一个约 9 MB 的进程、跑 0.1 秒多。
+    /// 升级后 ~/.local/bin/claude 指向新的文件，或者文件被原地改写，键就变了，会重新查。
+    final class VersionCache: @unchecked Sendable {
+        struct Key: Hashable {
+            let path: String
+            let device: Int64, inode: UInt64, size: Int64
+            let modified: Int64, modifiedNanos: Int, changed: Int64, changedNanos: Int
+
+            init?(path: String) {
+                var info = stat()
+                guard stat(path, &info) == 0 else { return nil }
+                self.path = path
+                device = Int64(info.st_dev); inode = UInt64(info.st_ino); size = Int64(info.st_size)
+                modified = Int64(info.st_mtimespec.tv_sec); modifiedNanos = info.st_mtimespec.tv_nsec
+                changed = Int64(info.st_ctimespec.tv_sec); changedNanos = info.st_ctimespec.tv_nsec
+            }
+        }
+
+        private let lock = NSLock()
+        /// 每个路径只记最新的那个文件：同一路径换了文件就覆盖旧条目。路径一般只有一两个，最多记 8 个。
+        private var entries: [String: (key: Key, version: [Int])] = [:]
+
+        func version(for key: Key) -> [Int]? {
+            lock.withLock {
+                guard let entry = entries[key.path], entry.key == key else { return nil }
+                return entry.version
+            }
+        }
+
+        func store(_ version: [Int], for key: Key) {
+            lock.withLock {
+                if entries[key.path] == nil, entries.count >= 8 { entries.removeAll() }
+                entries[key.path] = (key, version)
+            }
+        }
     }
 
     /// "2.1.333 (Claude Code)" → [2, 1, 333]

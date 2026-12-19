@@ -21,6 +21,8 @@ scripts/build_app.sh
 open build/MacPulse.app
 ```
 
+`scripts/build_app.sh --clean-build` also deletes the SwiftPM `.build` folder afterwards.
+
 ## Feedback
 
 Use Settings › Feedback or the Help menu in MacPulse, or open an [issue](https://github.com/jimmylulu02/MacPulse/issues/new/choose).
@@ -55,6 +57,8 @@ MIT
 scripts/build_app.sh
 open build/MacPulse.app
 ```
+
+加 `--clean-build` 会在打包后删掉 SwiftPM 的 `.build` 文件夹。
 
 ### 反馈
 

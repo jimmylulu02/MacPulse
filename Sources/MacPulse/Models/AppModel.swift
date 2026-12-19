@@ -98,6 +98,17 @@ final class UIState {
     var processActionError: String?
 }
 
+/// 一块界面（主窗口或菜单栏面板）看不看得见，按探针投票：任一个探针看得见就算看得见。
+/// 切换语言整页重建时新旧探针会同时存在一会儿，旧探针收尾报「看不见」只撤掉它自己那一票。
+struct VisibilityVotes {
+    private(set) var visibleProbes: Set<UInt64> = []
+    var anyVisible: Bool { !visibleProbes.isEmpty }
+
+    mutating func set(_ probe: UInt64, visible: Bool) {
+        if visible { visibleProbes.insert(probe) } else { visibleProbes.remove(probe) }
+    }
+}
+
 struct PendingProcessAction {
     let process: ProcessSample
     let force: Bool
@@ -149,6 +160,22 @@ final class AppModel {
 
     /// 有没有看得见的窗口或面板在显示实时读数。
     var showsLiveReadings: Bool { mainWindowVisible || panelVisible }
+
+    /// 每块界面各自的探针投票（见 onWindowVisibilityChange）：哪个探针看得见。
+    @ObservationIgnored private var mainWindowVotes = VisibilityVotes()
+    @ObservationIgnored private var panelVotes = VisibilityVotes()
+
+    /// 主窗口里某个探针报告它看不看得见。任一个探针看得见就算看得见；旧探针收尾时只撤自己那一票。
+    func reportMainWindow(probe: UInt64, visible: Bool) {
+        mainWindowVotes.set(probe, visible: visible)
+        setMainWindowVisible(mainWindowVotes.anyVisible)
+    }
+
+    /// 菜单栏面板同上。
+    func reportPanel(probe: UInt64, visible: Bool) {
+        panelVotes.set(probe, visible: visible)
+        setPanelVisible(panelVotes.anyVisible)
+    }
 
     /// 主窗口变得看得见时立即采样一次（不用等下一个周期）；状态没变时什么都不做，不会连着采两次。
     func setMainWindowVisible(_ visible: Bool) {
