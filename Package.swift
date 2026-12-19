@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// 正式版按体积优化（-Osize）：程序文件小约 20%，界面和功能不变。调试版和测试不受影响。
+// scripts/build_app.sh 默认还会再做链接时优化和去符号，见那里的说明。
+let sizeOptimized: [SwiftSetting] = [.swiftLanguageMode(.v5), .unsafeFlags(["-Osize"], .when(configuration: .release))]
+
 let package = Package(
     name: "MacPulse",
     platforms: [.macOS("26.0")],
@@ -11,7 +15,7 @@ let package = Package(
         // 后端：系统状态检测、扫描、清理。与界面无关。
         .target(
             name: "PulseCore",
-            swiftSettings: [.swiftLanguageMode(.v5)],
+            swiftSettings: sizeOptimized,
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreServices"),
@@ -24,7 +28,7 @@ let package = Package(
         .executableTarget(
             name: "MacPulse",
             dependencies: ["PulseCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: sizeOptimized
         ),
         .testTarget(
             name: "PulseCoreTests",
