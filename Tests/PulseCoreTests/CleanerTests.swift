@@ -277,3 +277,93 @@ private func cleaningBundle(_ path: String, under root: URL, id: String) throws 
     #expect(result.failures.count == 3)
     #expect(FileManager.default.fileExists(atPath: important.path))
 }
+
+/// 旧版本写日志不加锁：在压缩完、清空之前又追加了一行，就不清空（删掉这份存档，日志原样保留），一行都不丢。
+@Test func removalLogRotationKeepsLinesAppendedBeforeTruncation() throws {
+    let fixture = try CleaningFixture()
+    defer { fixture.cleanUp() }
+    let folder = fixture.home.appendingPathComponent("Library/Logs/MacPulse")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let logURL = folder.appendingPathComponent("removals.log")
+    let original = (0..<100).map { "{\"path\":\"/x/\($0)\"}\n" }.joined()
+    try Data(original.utf8).write(to: logURL)
+    let directory = open(folder.path, O_RDONLY | O_DIRECTORY)
+    defer { close(directory) }
+    let log = openat(directory, "removals.log", O_WRONLY | O_APPEND)
+    defer { close(log) }
+
+    let late = "{\"path\":\"/late/writer\"}\n"
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: 1) {
+        // 另一个（不加锁的）写入方这时追加了一行
+        let other = open(logURL.path, O_WRONLY | O_APPEND)
+        _ = write(other, late, late.utf8.count)
+        close(other)
+    }
+    #expect(try String(contentsOf: logURL, encoding: .utf8) == original + late)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["removals.log"])
+
+    // 同样大小、原地改写（修改时间变了）：也不清空
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: 1) {
+        let other = open(logURL.path, O_WRONLY)
+        _ = pwrite(other, "X", 1, 0)
+        close(other)
+    }
+    #expect(try Data(contentsOf: logURL).count == (original + late).utf8.count)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["removals.log"])
+
+    // 没人动：照常轮换
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: 1)
+    #expect(try Data(contentsOf: logURL).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".log.gz") }.count == 1)
+}
+
+/// 大日志一段一段压缩（不整份读进内存），压缩包完整可解。
+@Test func removalLogIsCompressedInChunks() throws {
+    let fixture = try CleaningFixture()
+    defer { fixture.cleanUp() }
+    let folder = fixture.home.appendingPathComponent("Library/Logs/MacPulse")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let logURL = folder.appendingPathComponent("removals.log")
+    // 约 3 MB、几十段，内容不全一样
+    let text = (0..<60_000).map { "{\"bytes\":\($0 * 7919 % 100_003),\"path\":\"/Users/me/Library/Caches/item-\($0)\"}\n" }.joined()
+    #expect(text.utf8.count > 40 * CleanerImplementation.rotationChunkBytes)
+    try Data(text.utf8).write(to: logURL)
+    let directory = open(folder.path, O_RDONLY | O_DIRECTORY)
+    defer { close(directory) }
+    let log = openat(directory, "removals.log", O_WRONLY | O_APPEND)
+    defer { close(log) }
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: 1)
+    #expect(try Data(contentsOf: logURL).isEmpty)
+    let archive = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first { $0.hasSuffix(".log.gz") })
+    #expect(gunzipFile(folder.appendingPathComponent(archive), scratch: fixture.root) == text)
+}
+
+/// 大文件用：gunzip 直接读文件、写到另一个文件（不经过管道，不会两头都等着对方）。
+private func gunzipFile(_ url: URL, scratch: URL) -> String? {
+    let out = scratch.appendingPathComponent("gunzip-\(UUID().uuidString)")
+    guard FileManager.default.createFile(atPath: out.path, contents: nil), let handle = try? FileHandle(forWritingTo: out) else { return nil }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
+    process.arguments = ["-c", url.path]
+    process.standardOutput = handle
+    guard (try? process.run()) != nil else { return nil }
+    process.waitUntilExit()
+    try? handle.close()
+    guard process.terminationStatus == 0, let data = try? Data(contentsOf: out) else { return nil }
+    return String(data: data, encoding: .utf8)
+}
+
+/// 存档用 F_FULLFSYNC 落盘、目录也同步；仍然 O_EXCL|O_NOFOLLOW 新建、只轮换只有一个链接的日志。
+@Test func removalLogRotationIsDurableAndKeepsItsSafetyChecks() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let cleaner = try String(contentsOf: root.appendingPathComponent("Sources/PulseCore/Files/Cleaner.swift"), encoding: .utf8)
+    let start = try #require(cleaner.range(of: "static func rotateLogIfNeeded("))
+    let body = cleaner[start.upperBound...].prefix(3500)
+    #expect(body.contains("fcntl(output, F_FULLFSYNC)"))
+    #expect(body.contains("fsync(directory)"))
+    #expect(body.contains("O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600"))
+    #expect(body.contains("before.st_nlink == 1"))
+    #expect(body.contains("unchanged(log: log, reader: reader, since: before, tail: tail)"))
+    #expect(!cleaner.contains("var contents = [UInt8](repeating: 0, count: Int(before.st_size))"))
+    #expect(cleaner.contains("_ = flock(log, LOCK_EX)") && cleaner.contains("metadata.st_nlink == 1"))
+}

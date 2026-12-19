@@ -214,25 +214,24 @@ enum CleanerImplementation {
     /// 删除记录超过 1 MiB 就整份压缩存成 removals-<时间>.log.gz（同一目录），再从空文件接着记。
     /// 一行都不丢：旧记录只是换成压缩包（JSON 行压缩后约小 9 倍），哪一步失败都保持原样继续追加。
     static let logRotationBytes = 1 << 20
+    /// 压缩时每次读多少（整份日志不进内存）。
+    static let rotationChunkBytes = 64 * 1024
 
     /// 调用方已经锁住 log（flock）。directory、log 是已核对过的目录和日志文件描述符。
-    static func rotateLogIfNeeded(directory: Int32, log: Int32, limit: Int) {
+    ///
+    /// 旧版本的 MacPulse 写日志时不加锁：从开始读到清空之间它可能又追加了几行。所以存档写完、落盘后，
+    /// 清空前的最后一刻再核对一次：大小、修改时间、最后一段内容都和压缩时读到的一样才清空，
+    /// 否则删掉这份存档、日志原样保留（下次再轮换）。存档用 F_FULLFSYNC 写到盘上，再同步目录，断电也不丢。
+    /// beforeTruncate 只给测试用：模拟在核对之前有人追加。
+    static func rotateLogIfNeeded(directory: Int32, log: Int32, limit: Int, beforeTruncate: (() -> Void)? = nil) {
         var before = stat()
-        guard fstat(log, &before) == 0, before.st_size >= limit else { return }
+        guard fstat(log, &before) == 0, before.st_size >= limit, before.st_nlink == 1 else { return }
         // 用目录描述符重新只读打开，并确认还是同一个文件
         let reader = openat(directory, "removals.log", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard reader >= 0 else { return }
         defer { close(reader) }
         var opened = stat()
         guard fstat(reader, &opened) == 0, opened.st_dev == before.st_dev, opened.st_ino == before.st_ino else { return }
-        var contents = [UInt8](repeating: 0, count: Int(before.st_size))
-        var offset = 0
-        while offset < contents.count {
-            let count = contents.withUnsafeMutableBytes { pread(reader, $0.baseAddress! + offset, $0.count - offset, off_t(offset)) }
-            guard count > 0 else { return }
-            offset += count
-        }
-        guard let archive = gzip(contents) else { return }
 
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -246,17 +245,17 @@ enum CleanerImplementation {
                 if errno == EEXIST { continue }
                 return
             }
-            var written = 0
-            while written < archive.count {
-                let count = archive.withUnsafeBytes { write(output, $0.baseAddress! + written, $0.count - written) }
-                guard count > 0 else { break }
-                written += count
-            }
-            let saved = written == archive.count && fsync(output) == 0
+            // 一段一段读、一段一段压缩写出；记下最后读到的一段，清空前对照
+            let length = Int(before.st_size)
+            var tail: [UInt8] = []
+            var saved = gzip(from: reader, length: length, to: output, tail: &tail)
+            if saved, fcntl(output, F_FULLFSYNC) != 0 { saved = fsync(output) == 0 }
             close(output)
-            // 存档没写完整，或者读完之后又有人写进了日志：删掉这份存档，日志原样保留
-            var after = stat()
-            guard saved, fstat(log, &after) == 0, after.st_size == before.st_size else {
+            // 存档的目录项也落盘
+            if saved { saved = fsync(directory) == 0 }
+            beforeTruncate?()
+            // 清空前最后一刻再核对：日志还是读的时候那样（没人追加、没人改过）
+            guard saved, unchanged(log: log, reader: reader, since: before, tail: tail) else {
                 unlinkat(directory, name, 0)
                 return
             }
@@ -265,25 +264,72 @@ enum CleanerImplementation {
         }
     }
 
-    /// gzip 格式（访达双击即可解开，也可以用 zcat 看）。
-    static func gzip(_ input: [UInt8]) -> [UInt8]? {
+    /// 日志和压缩时一样：同一个文件、大小和修改时间（纳秒）都没变、最后一段内容一样。
+    private static func unchanged(log: Int32, reader: Int32, since before: stat, tail: [UInt8]) -> Bool {
+        var now = stat()
+        guard fstat(log, &now) == 0, now.st_dev == before.st_dev, now.st_ino == before.st_ino,
+              now.st_size == before.st_size,
+              now.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec, now.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec
+        else { return false }
+        guard !tail.isEmpty else { return now.st_size == 0 }
+        var check = [UInt8](repeating: 0, count: tail.count)
+        let offset = off_t(before.st_size) - off_t(tail.count)
+        let count = check.withUnsafeMutableBytes { pread(reader, $0.baseAddress!, $0.count, offset) }
+        return count == tail.count && check == tail
+    }
+
+    /// 把 reader 的前 length 字节压缩成 gzip（访达双击即可解开，也可以用 zcat 看）写进 output，每次读 rotationChunkBytes。
+    /// tail 返回读到的最后一段（最多 4 KB）。
+    static func gzip(from reader: Int32, length: Int, to output: Int32, tail: inout [UInt8]) -> Bool {
         var stream = z_stream()
-        // windowBits 15 + 16：写 gzip 头和校验
         guard deflateInit2_(&stream, 9, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY,
-                            ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
+                            ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return false }
         defer { deflateEnd(&stream) }
-        var output = [UInt8](repeating: 0, count: Int(deflateBound(&stream, uLong(input.count))) + 32)
-        var input = input
-        let result = input.withUnsafeMutableBufferPointer { source in
-            output.withUnsafeMutableBufferPointer { target in
-                stream.next_in = source.baseAddress
-                stream.avail_in = uInt(source.count)
-                stream.next_out = target.baseAddress
-                stream.avail_out = uInt(target.count)
-                return deflate(&stream, Z_FINISH)
+        var input = [UInt8](repeating: 0, count: rotationChunkBytes)
+        var buffer = [UInt8](repeating: 0, count: rotationChunkBytes)
+
+        func writeAll(_ count: Int) -> Bool {
+            var written = 0
+            while written < count {
+                let n = buffer.withUnsafeBytes { write(output, $0.baseAddress! + written, count - written) }
+                guard n > 0 else { return false }
+                written += n
             }
+            return true
         }
-        guard result == Z_STREAM_END else { return nil }
-        return Array(output.prefix(Int(stream.total_out)))
+
+        var offset = 0
+        var finished = false
+        while !finished {
+            let want = min(input.count, length - offset)
+            var got = 0
+            while got < want {
+                let n = input.withUnsafeMutableBytes { pread(reader, $0.baseAddress! + got, want - got, off_t(offset + got)) }
+                guard n > 0 else { return false }
+                got += n
+            }
+            offset += got
+            if got > 0 { tail = Array(input[max(0, got - 4096)..<got]) }
+            let flush = offset >= length ? Z_FINISH : Z_NO_FLUSH
+            var result = Z_OK
+            let ok = input.withUnsafeMutableBufferPointer { source -> Bool in
+                stream.next_in = source.baseAddress
+                stream.avail_in = uInt(got)
+                repeat {
+                    let produced = buffer.withUnsafeMutableBufferPointer { target -> Int in
+                        stream.next_out = target.baseAddress
+                        stream.avail_out = uInt(target.count)
+                        result = deflate(&stream, flush)
+                        return target.count - Int(stream.avail_out)
+                    }
+                    guard result != Z_STREAM_ERROR, writeAll(produced) else { return false }
+                } while stream.avail_out == 0 || (flush == Z_FINISH && result != Z_STREAM_END)
+                return true
+            }
+            guard ok else { return false }
+            finished = flush == Z_FINISH
+            if finished && result != Z_STREAM_END { return false }
+        }
+        return true
     }
 }

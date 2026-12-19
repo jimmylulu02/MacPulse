@@ -9,9 +9,24 @@ import Foundation
 ///
 /// 用到的 CGFontCacheGetLocalCache / CGFontCacheSetMaxSize 不是公开接口：运行时按名字查找，
 /// 找不到（系统改了）就什么都不做，App 照常运行，只是内存回到系统默认的样子。
+/// 只在实测过的系统大版本（macOS 26、27）上调用：新系统里同名函数的参数可能变了，不冒这个险。
+/// 也可以关掉：defaults write <bundle id> MacPulseDisableGlyphCacheCap -bool YES。
 enum GlyphCache {
     /// 名义上限（字节）。
     static let limitBytes = 1 << 20
+    /// 实测过的系统大版本。
+    static let verifiedMajorVersions: Set<Int> = [26, 27]
+    static let disableKey = "MacPulseDisableGlyphCacheCap"
+
+    /// 这个系统上要不要设上限：大版本实测过、没有被偏好设置关掉。
+    static func shouldApply(osMajor: Int, disabled: Bool) -> Bool {
+        !disabled && verifiedMajorVersions.contains(osMajor)
+    }
+
+    static var shouldApplyHere: Bool {
+        shouldApply(osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                    disabled: UserDefaults.standard.bool(forKey: disableKey))
+    }
 
     private typealias GetLocalCache = @convention(c) () -> UnsafeMutableRawPointer?
     private typealias SetMaxSize = @convention(c) (UnsafeMutableRawPointer, Int) -> Void
@@ -28,10 +43,10 @@ enum GlyphCache {
         symbol("CGFontCacheGetLocalCache", as: GetLocalCache.self)?()
     }
 
-    /// 启动时调用一次。返回是否设置成功。
+    /// 启动时调用一次。返回是否设置成功（系统没实测过、被关掉、找不到接口时什么都不做，返回 false）。
     @discardableResult
-    static func applyLimit(_ bytes: Int = limitBytes) -> Bool {
-        guard bytes > 0, let cache = localCache, let setMax = symbol("CGFontCacheSetMaxSize", as: SetMaxSize.self) else { return false }
+    static func applyLimit(_ bytes: Int = limitBytes, allowed: Bool = shouldApplyHere) -> Bool {
+        guard allowed, bytes > 0, let cache = localCache, let setMax = symbol("CGFontCacheSetMaxSize", as: SetMaxSize.self) else { return false }
         setMax(cache, bytes)
         return true
     }

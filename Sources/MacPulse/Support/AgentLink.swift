@@ -44,8 +44,26 @@ enum AgentLink {
         }
     }
 
-    static let launch = Launch.parse(CommandLine.arguments)
+    /// 启动参数，核对过：说自己是 agent 拉起来的（--agent-pid），父进程就得真是那个进程号，而且它的程序文件
+    /// 就是本应用包里的 agent。对不上（别的程序冒充 agent 拉起界面、往管道里塞自己的密钥）就当作直接运行：
+    /// 单进程模式，不读管道、不读 session.state 和 history.bin。
+    static let launch: Launch = {
+        let parsed = Launch.parse(CommandLine.arguments)
+        guard let claimed = parsed.agentPID else { return parsed }
+        let parent = getppid()
+        guard parentIsAgent(claimed: claimed, parent: parent, parentPath: executablePath(of: parent), agentExecutable: agentExecutable) else {
+            FileHandle.standardError.write(Data("MacPulse: --agent-pid is not this app's agent; running as a single process\n".utf8))
+            return Launch()
+        }
+        return parsed
+    }()
     static var isSplit: Bool { launch.isSplit }
+
+    /// 父进程是不是本应用包的 agent：进程号对得上，程序文件（解析过符号链接）就是包里的 Contents/MacOS/MacPulse。
+    static func parentIsAgent(claimed: pid_t, parent: pid_t, parentPath: String?, agentExecutable: String?) -> Bool {
+        guard claimed > 1, claimed == parent, let parentPath, let agentExecutable else { return false }
+        return parentPath == agentExecutable
+    }
 
     /// 通知名前缀，和 agent 一致：「<bundle id>.split.」。
     static let prefix = (Bundle.main.bundleIdentifier ?? "com.macpulse.app") + ".split."
@@ -68,14 +86,16 @@ enum AgentLink {
         return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.macpulse.app", isDirectory: true)
     }
 
-    /// agent 经管道交过来的：消息密钥和它记下的历史读数。只在启动时读一次。
+    /// agent 经管道交过来的：存储密钥（签 session.state、history.bin、agent 的退出标记，agent 的整个生命周期不变）、
+    /// 这次界面会话的消息密钥（每次拉起界面都是新的）和它记下的历史读数。只在启动时读一次。
     struct Handoff: Sendable {
         var key: Data
+        var sessionKey: Data
         var history: [HistoryCodec.Point]
     }
     nonisolated(unsafe) private(set) static var handoff: Handoff?
 
-    /// 在 main() 里、任何别的东西碰标准输入之前调用：读 agent 写进管道的「MPS1 + 密钥 + 历史读数」。
+    /// 在 main() 里、任何别的东西碰标准输入之前调用：读 agent 写进管道的「MPS2 + 存储密钥 + 消息密钥 + 历史读数」。
     static func readHandoff() {
         guard isSplit else { return }
         let data = readAll(fd: STDIN_FILENO, timeoutMs: 1500, limit: 64 * 1024)
@@ -86,10 +106,54 @@ enum AgentLink {
     }
 
     static func parseHandoff(_ data: Data) -> Handoff? {
-        guard data.count >= 4 + 32, data.prefix(4) == Data("MPS1".utf8) else { return nil }
+        guard data.count >= 4 + 64, data.prefix(4) == Data("MPS2".utf8) else { return nil }
         let key = Data(data[data.startIndex + 4 ..< data.startIndex + 36])
-        let history = HistoryCodec.decodePoints(Data(data.dropFirst(36))) ?? []
-        return Handoff(key: key, history: history)
+        let sessionKey = Data(data[data.startIndex + 36 ..< data.startIndex + 68])
+        let history = HistoryCodec.decodePoints(Data(data.dropFirst(68))) ?? []
+        return Handoff(key: key, sessionKey: sessionKey, history: history)
+    }
+
+    /// 界面把 agent 重新拉起来时经管道交给它的：「MPA2」+ 存储密钥 + 新的消息密钥。
+    static func adoptHandoff(key: Data, sessionKey: Data) -> Data {
+        var data = Data("MPA2".utf8)
+        data.append(key)
+        data.append(sessionKey)
+        return data
+    }
+
+    static func randomKey() -> Data {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        arc4random_buf(&bytes, bytes.count)
+        return Data(bytes)
+    }
+
+    // MARK: agent 故意退出的标记
+
+    /// agent 被用户 ⌘Q（或从程序坞退出）时，退出前在缓存目录里留下的标记：「MPQ1」+ 进程号（4 字节，小端）+
+    /// HMAC-SHA256（存储密钥）。格式和 Agent/MacPulseAgent.m 的 writeQuitMarker 一样（有测试核对）。
+    static let quitMarkerName = "agent.quit"
+
+    static func quitMarker(pid: pid_t, key: Data) -> Data {
+        var data = Data("MPQ1".utf8)
+        withUnsafeBytes(of: Int32(pid).littleEndian) { data.append(contentsOf: $0) }
+        data.append(MessageAuth.hmac(key: key, data))
+        return data
+    }
+
+    static func isQuitMarker(_ data: Data, pid: pid_t, key: Data) -> Bool {
+        let want = quitMarker(pid: pid, key: key)
+        guard data.count == want.count else { return false }
+        var d: UInt8 = 0
+        for (a, b) in zip(data, want) { d |= a ^ b }
+        return d == 0
+    }
+
+    /// 刚退出的 agent（pid）是不是用户让它退出的。是的话顺手删掉标记。
+    static func agentQuitOnPurpose(pid: pid_t, key: Data, directory: URL = cacheDirectory) -> Bool {
+        let url = directory.appendingPathComponent(quitMarkerName)
+        guard let data = SessionStore.readOwnedFile(url, limit: 64), isQuitMarker(data, pid: pid, key: key) else { return false }
+        unlink(url.path)
+        return true
     }
 
     static func readAll(fd: Int32, timeoutMs: Int, limit: Int) -> Data {
@@ -242,6 +306,10 @@ final class AgentBridge {
     private var agentWatch: DispatchSourceProcess?
     private var sendSeq: UInt64 = 0
     private var recvSeq: UInt64 = 0
+    /// agent 回过 ack 的最大序号（quitAll、relaunch）。
+    private var ackedSeq: UInt64 = 0
+    /// agent 发来了 quit（它自己正在退出）：退出时不用等它回 ack。
+    private var agentAskedToQuit = false
     /// 现在为这个界面服务的 agent（agent 被拉回来后会换）。
     private(set) var agentPID: pid_t? = AgentLink.launch.agentPID
     private var agentRelaunches: [Date] = []
@@ -252,7 +320,10 @@ final class AgentBridge {
     private var saveBlockedAt: Date?
 
     private var model: AppModel { AppModel.shared }
+    /// 存储密钥：签 session.state、history.bin，核对 agent 的退出标记。
     private var key: Data? { AgentLink.handoff?.key }
+    /// 消息密钥：这次会话的通知都用它签、用它核对。agent 被拉回来时换一把新的。
+    private lazy var sessionKey: Data? = AgentLink.handoff?.sessionKey
 
     /// 界面进程现在是不是程序坞里的那个 MacPulse（有窗口、在前台时是；只开着菜单栏面板时不是，程序坞图标留给 agent）。
     private(set) var ownsDock = true
@@ -287,17 +358,29 @@ final class AgentBridge {
             AgentBridge.shared.takeDock()
             NSApp.activate()
         }
-        // agent 被 ⌘Q、程序坞菜单退出：界面一起退出（等于用户选了退出）
-        observe("quit") { _ in NSApp.terminate(nil) }
+        // agent 被 ⌘Q、程序坞菜单退出：界面一起退出（等于用户选了退出）。agent 自己已经在退出，不用再等它回 ack
+        observe("quit") { _ in
+            AgentBridge.shared.agentAskedToQuit = true
+            AgentBridge.terminateSoon()
+        }
         // 新拉起来的 agent 准备好了：把 ready 和菜单栏要显示的数重新报一遍
         observe("hello") { _ in AgentBridge.shared.announce() }
+        // agent 收到了 quitAll / relaunch（界面退出前等它）
+        observe("ack") { info in
+            let bridge = AgentBridge.shared
+            if let seq = (info["seq"] as? NSNumber)?.uint64Value { bridge.ackedSeq = max(bridge.ackedSeq, seq) }
+        }
         if ProcessInfo.processInfo.environment["MACPULSE_TEST_HOOKS"] == "1" {
             // 测试用（只在设了 MACPULSE_TEST_HOOKS=1 时才听）
             observeUnsigned("test.settings") { WindowOpener.showSettings() }
             observeUnsigned("test.main") { WindowOpener.openMain() }
-            observeUnsigned("test.quit") { NSApp.terminate(nil) }
-            observeUnsigned("test.relaunch") { Relaunch.now() }
+            observeUnsigned("test.quit") { AgentBridge.terminateSoon() }
+            // 只让界面退出（和在面板里选「退出 MacPulse」一样），agent 不听这个
+            observeUnsigned("test.uiQuit") { AgentBridge.terminateSoon() }
+            observeUnsigned("test.relaunch") { RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { Relaunch.now() } } }
             observeUnsigned("test.hide") { NSApp.hide(nil) }
+            // 模拟主线程卡住 6 秒（比 agent 退出时等界面的 4.5 秒长）
+            observeUnsigned("test.hang") { Thread.sleep(forTimeInterval: 6) }
             observeUnsigned("test.escape") {
                 // 和按下 Esc 一样交给 NSApp：只有面板是键盘焦点所在的窗口时才收得到
                 let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -359,7 +442,7 @@ final class AgentBridge {
     private func observe(_ name: String, _ handler: @escaping @MainActor ([String: Any]) -> Void) {
         let relay = NotificationRelay { info in
             let bridge = AgentBridge.shared
-            guard let (body, seq) = MessageAuth.verify(name: name, info: info, key: bridge.key, expectedPID: bridge.agentPID,
+            guard let (body, seq) = MessageAuth.verify(name: name, info: info, key: bridge.sessionKey, expectedPID: bridge.agentPID,
                                                        expectedPath: AgentLink.agentExecutable, lastSeq: bridge.recvSeq)
             else { return }
             bridge.recvSeq = seq
@@ -379,16 +462,47 @@ final class AgentBridge {
                            suspensionBehavior: .deliverImmediately)
     }
 
-    func post(_ name: String, _ info: [String: Any] = [:]) {
-        guard AgentLink.isSplit, let key else { return }
+    /// 用这次会话的消息密钥签名发出，返回序号（没发出去时为 nil）。
+    @discardableResult
+    func post(_ name: String, _ info: [String: Any] = [:]) -> UInt64? {
+        guard AgentLink.isSplit, let sessionKey else { return nil }
         let body = (try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         sendSeq += 1
         let pid = Int(getpid())
         let userInfo: [String: Any] = ["pid": pid, "seq": sendSeq, "body": body,
-                                       "mac": MessageAuth.mac(key: key, name: name, pid: pid, seq: sendSeq, body: body)]
+                                       "mac": MessageAuth.mac(key: sessionKey, name: name, pid: pid, seq: sendSeq, body: body)]
         center.postNotificationName(Notification.Name(AgentLink.prefix + name), object: nil,
                                     userInfo: userInfo, deliverImmediately: true)
+        return sendSeq
+    }
+
+    /// 退出前发 quitAll / relaunch：等 agent 回 ack（最多 timeout 秒），确认它知道了再退出。
+    /// agent 已经不在了就不等。返回是否收到了 ack。
+    @discardableResult
+    func postAndWaitForAck(_ name: String, timeout: TimeInterval = 0.5) -> Bool {
+        guard let seq = post(name), let pid = agentPID, kill(pid, 0) == 0 else { return false }
+        let start = Date()
+        let ok = AgentBridge.spin(timeout: timeout) { AgentBridge.shared.ackedSeq >= seq }
+        AgentLink.timing("\(name): ack \(ok ? "received" : "missing") after \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+        return ok
+    }
+
+    /// 收到通知后要退出时用：放到主线程 run loop 的下一轮再退出，不在送通知的回调里退出。
+    /// 否则 applicationWillTerminate 里等 ack 时，ack 和这条通知走同一个来源，要等这个回调返回才送得进来。
+    static func terminateSoon() {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
+
+    /// 转主线程的 run loop（分布式通知从这里送进来），直到 done() 或超时。
+    static func spin(timeout: TimeInterval, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done() {
+            let now = Date()
+            guard now < deadline else { return false }
+            _ = RunLoop.current.run(mode: .default, before: min(deadline, now.addingTimeInterval(0.02)))
+        }
+        return true
     }
 
     // MARK: 菜单栏图标要显示的数
@@ -513,6 +627,13 @@ final class AgentBridge {
         agentWatch?.cancel()
         agentWatch = nil
         guard !terminating, !exitingForIdle, let key, let path = AgentLink.agentExecutable else { return }
+        // 用户让 agent 退出的（它留下了签过名的标记）：不拉回来，界面也一起退出（它发来的 quit 这时已经核对不了）
+        if AgentLink.agentQuitOnPurpose(pid: pid, key: key) {
+            AgentLink.timing("agent quit on purpose: quitting too")
+            terminating = true
+            NSApp.terminate(nil)
+            return
+        }
         let now = Date()
         agentRelaunches = agentRelaunches.filter { now.timeIntervalSince($0) < 60 }
         guard agentRelaunches.count < 3 else { AgentLink.timing("agent keeps exiting: not relaunching"); return }
@@ -531,10 +652,11 @@ final class AgentBridge {
             AgentLink.timing("agent relaunch failed: \(error)")
             return
         }
-        var handoff = Data("MPA1".utf8)
-        handoff.append(key)
-        try? pipe.fileHandleForWriting.write(contentsOf: handoff)
+        // 新的 agent 用新的消息密钥：发给旧 agent 的消息录下来发给它也对不上
+        let newSessionKey = AgentLink.randomKey()
+        try? pipe.fileHandleForWriting.write(contentsOf: AgentLink.adoptHandoff(key: key, sessionKey: newSessionKey))
         try? pipe.fileHandleForWriting.close()
+        sessionKey = newSessionKey
         agentPID = task.processIdentifier
         recvSeq = 0
         AgentLink.timing("agent relaunched: \(task.processIdentifier)")
@@ -548,13 +670,17 @@ final class AgentBridge {
         guard AgentLink.isSplit else { return }
         terminating = true
         agentWatch?.cancel()
+        lifetimeTimer?.invalidate()
         if Relaunch.requested {
-            // 换语言后重新打开：状态留着，新的界面接着用
+            // 换语言后重新打开：状态留着，新的界面接着用。等 agent 回 ack 再退出，免得消息比退出晚到被丢掉
             saveState()
-            post("relaunch")
+            postAndWaitForAck("relaunch")
+        } else if agentAskedToQuit {
+            // agent 让界面退出的（它被 ⌘Q）：照样告诉它，但它已经在等界面退出了，不用等 ack
+            post("quitAll")
         } else if !exitingForIdle {
             // 用户选了退出（⌘Q、面板里的「退出 MacPulse」、程序坞菜单）：agent 也退出，存下的状态由 agent 删掉
-            post("quitAll")
+            postAndWaitForAck("quitAll")
         }
     }
 }
@@ -625,7 +751,8 @@ private final class NotificationRelay: NSObject {
         if Thread.isMainThread {
             MainActor.assumeIsolated { handler(info) }
         } else {
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.handler(info) } }
+            // 走主线程的 run loop，不走主队列：退出前等 ack 时可能正在主队列的回调里，主队列排不上
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { self.handler(info) } }
         }
     }
 }

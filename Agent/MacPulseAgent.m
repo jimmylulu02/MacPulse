@@ -9,10 +9,14 @@
 // 两个进程之间用分布式通知说话，通知名都以「<bundle id>.split.」开头：
 //   界面 → agent：ready、state（菜单栏要显示的数和设置）、panel（面板开/关）、dock（谁占程序坞图标）、
 //                 exiting（闲着要退出了，程序坞和前台交回 agent）、quitAll（用户选了退出）、relaunch（换语言后重新打开）
-//   agent → 界面：toggle（点了图标）、showMain、showSettings、activate、quit
-// 分布式通知谁都能发、谁都能看：每条消息带发送方进程号、序号和 HMAC-SHA256（密钥是 agent 启动时随机生成的，
-// 只经过管道交给它拉起的界面进程，不落盘）。收到后核对：进程号是对方、这个进程的程序文件就在本应用包里、
-// HMAC 对得上、序号比上一条大。命令也只有打开 / 关上界面这一类，伪造不出删除、卸载之类的操作。
+//   agent → 界面：toggle（点了图标）、showMain、showSettings、activate、quit、ack（收到了 quitAll / relaunch）
+// 分布式通知谁都能发、谁都能看：每条消息带发送方进程号、序号和 HMAC-SHA256。收到后核对：进程号是对方、
+// 这个进程的程序文件就在本应用包里、HMAC 对得上、序号比上一条大。命令也只有打开 / 关上界面这一类，伪造不出删除、卸载之类的操作。
+// 两把密钥，都只经过管道交给子进程，不落盘：
+//   存储密钥（_key）：agent 启动时随机生成，签界面存下的 session.state、history.bin 和 agent 的退出标记；
+//   消息密钥（_skey）：每次拉起界面都重新生成，只签这一次界面会话的通知。上一次会话录下的消息换了密钥，对不上，
+//   新的界面序号从 0 开始也不会被重放。界面把 agent 重新拉起来（--adopt-ui）时也换一把新的。
+// 只允许一个 agent：缓存目录里的 agent.lock 用 flock 锁住；第二个 agent 请第一个打开主窗口，自己退出，不碰任何文件。
 //
 // 「需要注意」的计数和界面里 AppModel.issues 一样（只数 warning / critical，不数 info）：
 // 启动磁盘可用 < 15%、内存紧张、电池最大容量 < 80%、过热、SIP / Gatekeeper / FileVault / 防火墙关闭、
@@ -36,6 +40,8 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <sys/proc.h>
+#include <sys/file.h>
 #include <malloc/malloc.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
@@ -78,6 +84,24 @@ static BOOL SameBytes(const unsigned char *a, const unsigned char *b, size_t n) 
     return d == 0;
 }
 
+/// 缓存目录：不存在就建；打开时不跟随符号链接，确认是自己的目录后每次都设回 0700。返回目录描述符（调用方关），失败 -1。
+static int OpenCacheDir(NSString *dir) {
+    if (!dir) return -1;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
+                                             attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    int fd = open(dir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || fchmod(fd, 0700) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+static NSString *CacheDirFor(NSString *bid) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject
+        ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
+    return [caches stringByAppendingPathComponent:bid];
+}
+
 static NSString *RealPath(NSString *path) {
     if (!path) return nil;
     char buf[PATH_MAX];
@@ -118,9 +142,17 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     NSString *_cacheDir;
     NSString *_uiPath;            // 应用包里 MacPulseUI 的真实路径
     NSDistributedNotificationCenter *_center;
-    unsigned char _key[KEY_BYTES];
+    unsigned char _key[KEY_BYTES];     // 存储密钥：agent 的整个生命周期不变（界面把 agent 拉回来时交回同一把）
+    unsigned char _skey[KEY_BYTES];    // 消息密钥：每次界面会话一把
     uint64_t _sendSeq;
     uint64_t _recvSeq;            // 当前界面进程发来的最后一个序号
+    uint64_t _verifiedSeq;        // 刚核对通过的那条消息的序号（回 ack 用）
+    // 刚退出的那个界面会话：它在退出前发的 quitAll / relaunch 可能比「进程已退出」晚到，宽限几秒仍然认
+    pid_t _lastPid;
+    unsigned char _lastSkey[KEY_BYTES];
+    uint64_t _lastRecvSeq;
+    double _lastUntil;
+    double _lastSecondInstance;
 
     // 设置（和界面共用同一个偏好设置域）
     BOOL _show;
@@ -177,12 +209,11 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
         if (sysctlbyname("hw.memsize", &mem, &size, NULL, 0) == 0) _memTotal = mem;
         _testHooks = [NSProcessInfo.processInfo.environment[@"MACPULSE_TEST_HOOKS"] isEqualToString:@"1"];
         arc4random_buf(_key, KEY_BYTES);
+        arc4random_buf(_skey, KEY_BYTES);
         NSString *ui = [NSBundle.mainBundle pathForAuxiliaryExecutable:@"MacPulseUI"];
         if (!ui) ui = [[NSProcessInfo.processInfo.arguments[0] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"MacPulseUI"];
         _uiPath = RealPath(ui) ?: ui;
-        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject
-            ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
-        _cacheDir = [caches stringByAppendingPathComponent:bid];
+        _cacheDir = CacheDirFor(bid);
     }
     return self;
 }
@@ -220,12 +251,17 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     [self observe:@"relaunch" sel:@selector(uiRelaunch:)];
     [self observe:@"dock" sel:@selector(uiDock:)];
     [self observe:@"exiting" sel:@selector(uiExiting:)];
+    // 有人直接又运行了一个 agent：它拿不到锁，请这个打开主窗口后自己退出（和在访达里再打开一次一样，不带内容，伪造也只能开窗口）
+    [self observe:@"secondInstance" sel:@selector(secondInstance:)];
     if (_testHooks) {
         [_center addObserver:self selector:@selector(testClick:) name:[_prefix stringByAppendingString:@"test.click"] object:nil
           suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
         [_center addObserver:self selector:@selector(testDump:) name:[_prefix stringByAppendingString:@"test.dump"] object:nil
           suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
         [_center addObserver:self selector:@selector(testQuit:) name:[_prefix stringByAppendingString:@"test.quit"] object:nil
+          suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+        // 只让 agent 退出（和在程序坞里对它选「退出」一样），界面不听这个
+        [_center addObserver:self selector:@selector(testQuit:) name:[_prefix stringByAppendingString:@"test.agentQuit"] object:nil
           suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
         [_center addObserver:self selector:@selector(menuMain:) name:[_prefix stringByAppendingString:@"test.agentMain"] object:nil
           suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
@@ -253,6 +289,9 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
         [self adoptUI:(pid_t)[args[adopt + 1] intValue]];
         return;
     }
+    // 新的一次启动（拿到了锁，只有这一个 agent）：密钥是新的，以前存下的界面状态、历史读数、退出标记都核对不了，清掉
+    [self removeSessionFiles];
+    [self removeQuitMarker];
     // 以前启动 MacPulse 会打开主窗口（包括登录时自动打开）；现在一样，由界面进程打开。测速度、量内存时可以关掉。
     if (![NSProcessInfo.processInfo.environment[@"MACPULSE_NO_INITIAL_WINDOW"] isEqualToString:@"1"]) {
         [self launchUI:@[@"--main"]];
@@ -305,42 +344,77 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
       suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
 }
 
-- (NSString *)macFor:(NSString *)name pid:(long long)pid seq:(unsigned long long)seq body:(NSString *)body {
+static NSString *MacFor(const unsigned char *key, NSString *name, long long pid, unsigned long long seq, NSString *body) {
     NSString *message = [NSString stringWithFormat:@"%@\n%lld\n%llu\n%@", name, pid, seq, body];
     NSData *d = [message dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char mac[CC_SHA256_DIGEST_LENGTH];
-    CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES, d.bytes, d.length, mac);
+    CCHmac(kCCHmacAlgSHA256, key, KEY_BYTES, d.bytes, d.length, mac);
     return Hex(mac, sizeof(mac));
 }
 
+/// 用这次界面会话的消息密钥签名发出。
 - (void)post:(NSString *)name body:(NSDictionary *)body {
     NSData *json = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
     NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"{}";
     unsigned long long seq = ++_sendSeq;
     NSDictionary *info = @{ @"pid": @(getpid()), @"seq": @(seq), @"body": text,
-                            @"mac": [self macFor:name pid:getpid() seq:seq body:text] };
+                            @"mac": MacFor(_skey, name, getpid(), seq, text) };
     [_center postNotificationName:[_prefix stringByAppendingString:name] object:nil userInfo:info deliverImmediately:YES];
 }
 
-/// 核对一条界面发来的消息：是当前界面进程、程序文件是本应用包里的 MacPulseUI、HMAC 对、序号往前走。
-/// 通过时返回消息内容，否则 nil。
-- (NSDictionary *)verified:(NSNotification *)n {
+/// 核对一条通知：进程号是 pid、HMAC 用 key 对得上、序号比 lastSeq 大、内容是 JSON 对象。
+/// 那个进程还在时，程序文件必须是本应用包里的 MacPulseUI；已经退出了（读不到程序文件）就只看签名：
+/// 消息密钥只交给过那一个界面进程，签得出来就是它发的（例如退出前发出的 quitAll 比退出晚到）。
+- (NSDictionary *)check:(NSNotification *)n pid:(pid_t)expected key:(const unsigned char *)key lastSeq:(uint64_t)lastSeq {
     NSDictionary *u = n.userInfo;
     id pidValue = u[@"pid"], seqValue = u[@"seq"], body = u[@"body"], mac = u[@"mac"];
     if (![pidValue isKindOfClass:NSNumber.class] || ![seqValue isKindOfClass:NSNumber.class]
         || ![body isKindOfClass:NSString.class] || ![mac isKindOfClass:NSString.class]) return nil;
     pid_t pid = [pidValue intValue];
     unsigned long long seq = [seqValue unsignedLongLongValue];
-    if (!_uiPid || pid != _uiPid || seq <= _recvSeq) return nil;
+    if (!expected || pid != expected || seq <= lastSeq) return nil;
     NSString *path = PathOfPid(pid);
-    if (!path || ![path isEqualToString:_uiPath]) return nil;
+    if (path && ![path isEqualToString:_uiPath]) return nil;
+    if (!path) {
+        // 读不到程序文件：进程已经退出（或正在退出）时只看签名；还好好开着却读不到，不认
+        struct proc_bsdinfo info;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info)
+            && info.pbi_status != SZOMB && !(info.pbi_flags & PROC_FLAG_INEXIT)) return nil;
+    }
     NSString *name = [n.name substringFromIndex:_prefix.length];
-    NSString *want = [self macFor:name pid:pid seq:seq body:body];
+    NSString *want = MacFor(key, name, pid, seq, body);
     if (want.length != [mac length] || !SameBytes((const unsigned char *)want.UTF8String, (const unsigned char *)[mac UTF8String], want.length)) return nil;
     NSDictionary *d = [NSJSONSerialization JSONObjectWithData:[body dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if (![d isKindOfClass:NSDictionary.class]) return nil;
-    _recvSeq = seq;
+    _verifiedSeq = seq;
     return d;
+}
+
+/// 核对一条界面发来的消息：是当前界面进程、程序文件是本应用包里的 MacPulseUI、用这次会话的消息密钥签的、序号往前走。
+/// 通过时返回消息内容，否则 nil。
+- (NSDictionary *)verified:(NSNotification *)n {
+    NSDictionary *d = [self check:n pid:_uiPid key:_skey lastSeq:_recvSeq];
+    if (d) _recvSeq = _verifiedSeq;
+    return d;
+}
+
+/// 刚退出的那个界面会话发来、比「进程已退出」晚到的消息（只给 quitAll、relaunch 用，宽限 3 秒）。
+- (NSDictionary *)verifiedLate:(NSNotification *)n {
+    if (_uiPid || !_lastPid || NowMs() > _lastUntil) return nil;
+    NSDictionary *d = [self check:n pid:_lastPid key:_lastSkey lastSeq:_lastRecvSeq];
+    if (d) _lastRecvSeq = _verifiedSeq;
+    return d;
+}
+
+/// 告诉界面：收到了（界面退出前最多等 0.5 秒，确认 agent 已经知道要一起退出 / 重新打开）。
+- (void)ack {
+    [self post:@"ack" body:@{@"seq": @(_verifiedSeq)}];
+}
+
+- (void)secondInstance:(NSNotification *)n {
+    if (NowMs() - _lastSecondInstance < 1000) return;
+    _lastSecondInstance = NowMs();
+    [self openMain];
 }
 
 #pragma mark 菜单栏图标
@@ -750,31 +824,35 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     for (int i = 0; i < count; i++) [d appendBytes:&ring[(start + i) % HISTORY_LIMIT] length:sizeof(HistPoint)];
 }
 
-/// 拉起界面时经管道交过去：「MPS1」、密钥、历史读数。只有这个子进程读得到。
+/// 拉起界面时经管道交过去：「MPS2」、存储密钥、这次会话的消息密钥、历史读数。只有这个子进程读得到。
 - (NSData *)handoff {
-    NSMutableData *d = [NSMutableData dataWithBytes:"MPS1" length:4];
+    NSMutableData *d = [NSMutableData dataWithBytes:"MPS2" length:4];
     [d appendBytes:_key length:KEY_BYTES];
+    [d appendBytes:_skey length:KEY_BYTES];
     AppendPoints(d, _ring, _ringStart, _ringCount);
     return d;
 }
 
 /// 界面退出前把自己的历史写进缓存目录（带 HMAC），agent 读回来接着记，下次再交给界面。
+/// 签名核对通过（确实是这一个 agent 的界面写的）才删文件：别的 agent、别的程序放的文件不动。
 - (void)takeHistoryBack {
-    NSString *path = [_cacheDir stringByAppendingPathComponent:@"history.bin"];
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) return;
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return;
+    int fd = openat(dir, "history.bin", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { close(dir); return; }
     struct stat st;
     NSData *d = nil;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid() && st.st_size <= 64 * 1024)
         d = ReadAll(fd, 1000, 64 * 1024);
     close(fd);
-    unlink(path.fileSystemRepresentation);
     size_t head = 8, mac = CC_SHA256_DIGEST_LENGTH;
-    if (d.length < head + mac || memcmp(d.bytes, "MPH1", 4) != 0) return;
+    if (d.length < head + mac || memcmp(d.bytes, "MPH1", 4) != 0) { close(dir); return; }
     const unsigned char *b = d.bytes;
     unsigned char want[CC_SHA256_DIGEST_LENGTH];
     CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES, b, d.length - mac, want);
-    if (!SameBytes(want, b + d.length - mac, mac)) return;
+    if (!SameBytes(want, b + d.length - mac, mac)) { close(dir); return; }
+    unlinkat(dir, "history.bin", 0);
+    close(dir);
     uint32_t n; memcpy(&n, b + 4, 4);
     if (n > HISTORY_LIMIT || head + (size_t)n * sizeof(HistPoint) + mac != d.length) return;
     HistPoint pts[HISTORY_LIMIT];
@@ -814,6 +892,8 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _haveUIState = NO;
     _haveUIValues = NO;
     _recvSeq = 0;
+    // 每个界面会话一把新的消息密钥：以前的会话录下的消息（序号从 0 重新开始）在这里对不上
+    arc4random_buf(_skey, KEY_BYTES);
     _uiLaunchedAt = NowMs();
     NSError *err = nil;
     if (![t launchAndReturnError:&err]) {
@@ -831,15 +911,18 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     [pipe.fileHandleForWriting closeFile];
 }
 
-/// 界面把 agent 重新拉起来了：密钥从管道读，接着为这个界面服务。
+/// 界面把 agent 重新拉起来了：存储密钥和新的消息密钥从管道读，接着为这个界面服务。
+/// 只认真正拉起自己的那个界面：父进程就是 --adopt-ui 给的进程号，它的程序文件是本应用包里的 MacPulseUI。
 - (void)adoptUI:(pid_t)pid {
-    NSData *d = ReadAll(STDIN_FILENO, 2000, 4 + KEY_BYTES);
+    NSData *d = ReadAll(STDIN_FILENO, 2000, 4 + 2 * KEY_BYTES);
     NSString *path = PathOfPid(pid);
-    if (d.length != 4 + KEY_BYTES || memcmp(d.bytes, "MPA1", 4) != 0 || !path || ![path isEqualToString:_uiPath]) {
+    if (getppid() != pid || d.length != 4 + 2 * KEY_BYTES || memcmp(d.bytes, "MPA2", 4) != 0
+        || !path || ![path isEqualToString:_uiPath]) {
         NSLog(@"MacPulse: ignoring an invalid --adopt-ui request");
         return;
     }
     memcpy(_key, (const char *)d.bytes + 4, KEY_BYTES);
+    memcpy(_skey, (const char *)d.bytes + 4 + KEY_BYTES, KEY_BYTES);
     _uiPid = pid;
     _uiReady = YES;
     _uiLaunchedAt = NowMs();
@@ -903,14 +986,19 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _item.button.highlighted = _panelOpen;
 }
 
+/// 用户在界面里选了退出：界面退出后 agent 也退出。界面退出前等 ack；比界面退出晚到的也认（见 verifiedLate:）。
 - (void)uiQuitAll:(NSNotification *)n {
-    if (![self verified:n]) return;
-    _quitAfterUI = YES;
+    if ([self verified:n]) { _quitAfterUI = YES; [self ack]; return; }
+    if (![self verifiedLate:n]) return;
+    [self removeSessionFiles];
+    [NSApp terminate:nil];
 }
 
+/// 换语言后重新打开：界面退出后由 agent 再拉起来。
 - (void)uiRelaunch:(NSNotification *)n {
-    if (![self verified:n]) return;
-    _relaunchAfterUI = YES;
+    if ([self verified:n]) { _relaunchAfterUI = YES; [self ack]; return; }
+    if (![self verifiedLate:n] || _terminating) return;
+    [self launchUI:@[@"--main"]];
 }
 
 /// 界面闲着要退出了：程序坞图标马上交回 agent；界面在前台的话，前台也交给 agent（菜单换成 agent 的小菜单）。
@@ -937,6 +1025,11 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     BOOL quickCrash = crashed && NowMs() - _uiLaunchedAt < 5000;
     if (quickCrash) _lastQuickCrash = NowMs();
     if (_uiWatch) { dispatch_source_cancel(_uiWatch); _uiWatch = nil; }
+    // 记下这个会话：它退出前发的 quitAll / relaunch 可能还在路上
+    _lastPid = _uiPid;
+    memcpy(_lastSkey, _skey, KEY_BYTES);
+    _lastRecvSeq = _recvSeq;
+    _lastUntil = NowMs() + 3000;
     _uiTask = nil;
     _uiPid = 0;
     _uiReady = NO;
@@ -971,18 +1064,55 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 }
 
 - (void)removeTempFiles {
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return;
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:_cacheDir error:nil];
     for (NSString *name in names) {
-        if ([name hasPrefix:@".session-"] || [name hasPrefix:@".history-"])
-            unlink([_cacheDir stringByAppendingPathComponent:name].fileSystemRepresentation);
+        if ([name hasPrefix:@".session-"] || [name hasPrefix:@".history-"] || [name hasPrefix:@".quit-"])
+            unlinkat(dir, name.fileSystemRepresentation, 0);
     }
+    close(dir);
 }
 
 /// 用户选了退出：下次打开是全新的一次（和以前退出应用一样），保存的界面状态不留。
 - (void)removeSessionFiles {
     [self removeTempFiles];
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return;
     for (NSString *name in @[@"session.state", @"history.bin"])
-        unlink([_cacheDir stringByAppendingPathComponent:name].fileSystemRepresentation);
+        unlinkat(dir, name.fileSystemRepresentation, 0);
+    close(dir);
+}
+
+/// 退出标记只在新的一次启动时清（退出时的 removeSessionFiles 不能删它：界面的看门狗还要看）。
+- (void)removeQuitMarker {
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return;
+    unlinkat(dir, "agent.quit", 0);
+    close(dir);
+}
+
+/// 用户让 agent 退出（⌘Q、程序坞菜单）时先留下「是故意退出的」标记：界面的看门狗看到它就不会把 agent 拉回来，
+/// 而是自己也退出（界面卡住超过 4.5 秒、还没开始收消息时也一样）。被强制结束、崩溃时没有标记，照样拉回来。
+/// 内容：「MPQ1」+ 进程号（4 字节）+ 用存储密钥算的 HMAC-SHA256；文件 0600，先写临时文件再改名。
+- (void)writeQuitMarker {
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return;
+    unsigned char buf[8 + CC_SHA256_DIGEST_LENGTH];
+    memcpy(buf, "MPQ1", 4);
+    int32_t pid = getpid();
+    memcpy(buf + 4, &pid, 4);
+    CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES, buf, 8, buf + 8);
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), ".quit-%d", (int)pid);
+    unlinkat(dir, tmp, 0);
+    int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        BOOL ok = write(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf);
+        close(fd);
+        if (!ok || renameat(dir, tmp, dir, "agent.quit") != 0) unlinkat(dir, tmp, 0);
+    }
+    close(dir);
 }
 
 #pragma mark 程序坞、切换应用、退出
@@ -1011,6 +1141,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     if (_terminating) return NSTerminateLater;
     _terminating = YES;
     _quitAfterUI = YES;
+    [self writeQuitMarker];
     [self post:@"quit" body:nil];
     // 保险：用 run loop 的定时器，不用主队列（理由见 onMain:）
     NSTimer *fallback = [NSTimer timerWithTimeInterval:4.5 repeats:NO block:^(NSTimer *timer) {
@@ -1028,6 +1159,25 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 
 @end
 
+/// 锁一直开着到进程结束（退出、崩溃时系统自动放开）。O_CLOEXEC：拉起的界面进程不继承，免得 agent 不在了锁还被占着。
+static int gLockFd = -1;
+
+static BOOL AcquireSingleInstanceLock(NSString *cacheDir, int waitMs) {
+    int dir = OpenCacheDir(cacheDir);
+    if (dir < 0) return YES;     // 缓存目录用不了：照常运行（也存不了状态，没有可保护的文件）
+    int fd = openat(dir, "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    close(dir);
+    if (fd < 0) return YES;
+    double deadline = NowMs() + waitMs;
+    while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int err = errno;
+        if (err != EWOULDBLOCK || NowMs() >= deadline) { close(fd); return err != EWOULDBLOCK; }
+        usleep(50 * 1000);
+    }
+    gLockFd = fd;
+    return YES;
+}
+
 int main(int argc, const char *argv[]) {
     // 让系统的内存分配器用省空间的方式（MallocSpaceEfficient）：常驻进程大部分时间在睡觉，
     // 不在乎分配快慢；实测常驻时占用从约 16 MB 降到约 11 MB。这个开关只在进程启动时读一次，
@@ -1044,6 +1194,18 @@ int main(int argc, const char *argv[]) {
         }
     }
     @autoreleasepool {
+        // 只允许一个 agent（例如有人在已经开着时又直接运行了 Contents/MacOS/MacPulse）：拿不到锁就请正在跑的那个
+        // 打开主窗口，自己什么文件都不碰就退出。界面把 agent 拉回来（--adopt-ui）时旧的刚退出，锁可能晚一点才放开，多等一会儿。
+        BOOL adopting = NO;
+        for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--adopt-ui") == 0) adopting = YES;
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.macpulse.app";
+        if (!AcquireSingleInstanceLock(CacheDirFor(bid), adopting ? 2000 : 0)) {
+            if (!adopting) {
+                [NSDistributedNotificationCenter.defaultCenter postNotificationName:[bid stringByAppendingString:@".split.secondInstance"]
+                                                                             object:nil userInfo:nil deliverImmediately:YES];
+            }
+            return 0;
+        }
         NSApplication *app = NSApplication.sharedApplication;
         Agent *agent = [Agent new];
         app.delegate = agent;

@@ -50,13 +50,33 @@ private func viewSource(_ name: String) throws -> String {
     #expect(model.showsLiveReadings)
 }
 
-/// 字形缓存的名义上限压到 1 MB。系统接口找不到时什么都不做（返回 false），不会崩。
+/// 字形缓存的名义上限压到 1 MB。系统接口找不到、系统没实测过、被关掉时什么都不做（返回 false），不会崩。
 @Test func glyphCacheLimitIsApplied() {
-    if GlyphCache.applyLimit() {
+    if GlyphCache.applyLimit(allowed: true) {
         #expect(GlyphCache.currentLimit == GlyphCache.limitBytes)
     } else {
         #expect(GlyphCache.currentLimit == nil)
     }
     #expect(GlyphCache.limitBytes == 1 << 20)
-    #expect(!GlyphCache.applyLimit(0))
+    #expect(!GlyphCache.applyLimit(0, allowed: true))
+    #expect(!GlyphCache.applyLimit(allowed: false))
+}
+
+/// 私有接口只在实测过的大版本（26、27）上调用；偏好设置 MacPulseDisableGlyphCacheCap 可以关掉。
+@Test func glyphCacheCapIsGatedByOSVersionAndKillSwitch() {
+    #expect(GlyphCache.shouldApply(osMajor: 26, disabled: false))
+    #expect(GlyphCache.shouldApply(osMajor: 27, disabled: false))
+    for major in [15, 25, 28, 30] { #expect(!GlyphCache.shouldApply(osMajor: major, disabled: false), "\(major)") }
+    #expect(!GlyphCache.shouldApply(osMajor: 26, disabled: true))
+    #expect(!GlyphCache.shouldApply(osMajor: 27, disabled: true))
+    #expect(GlyphCache.disableKey == "MacPulseDisableGlyphCacheCap")
+    // 默认（没设开关）跟着这台机器的系统大版本走
+    let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    if UserDefaults.standard.object(forKey: GlyphCache.disableKey) == nil {
+        #expect(GlyphCache.shouldApplyHere == [26, 27].contains(major))
+    }
+    // 启动时走的是带门槛的那个
+    let app = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/MacPulse/MacPulseApp.swift"), encoding: .utf8)) ?? ""
+    #expect(app.contains("GlyphCache.applyLimit()"))
 }

@@ -87,10 +87,12 @@ private func check(_ name: String, _ info: [AnyHashable: Any]?, expectedPID: pid
 @Test func agentSignsMessagesTheSameWay() throws {
     let agent = try source("Agent/MacPulseAgent.m")
     #expect(agent.contains(#"[NSString stringWithFormat:@"%@\n%lld\n%llu\n%@", name, pid, seq, body]"#))
-    #expect(agent.contains("CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES"))
-    // agent 收消息时核对：进程号、程序文件路径、签名、序号
-    #expect(agent.contains("pid != _uiPid || seq <= _recvSeq"))
-    #expect(agent.contains("![path isEqualToString:_uiPath]"))
+    #expect(agent.contains("CCHmac(kCCHmacAlgSHA256, key, KEY_BYTES"))
+    #expect(agent.contains("MacFor(_skey, name, getpid(), seq, text)"))
+    // agent 收消息时核对：进程号、程序文件路径、签名（这次会话的消息密钥）、序号
+    #expect(agent.contains("pid != expected || seq <= lastSeq"))
+    #expect(agent.contains("[self check:n pid:_uiPid key:_skey lastSeq:_recvSeq]"))
+    #expect(agent.contains("if (path && ![path isEqualToString:_uiPath]) return nil;"))
     #expect(agent.contains("arc4random_buf(_key, KEY_BYTES)"))
     // 每个界面发来的消息都要先核对（测试钩子除外，只在 MACPULSE_TEST_HOOKS=1 时才听）
     for handler in ["uiReady", "uiStateMessage", "uiDock", "uiPanel", "uiQuitAll", "uiRelaunch", "uiExiting"] {
@@ -104,17 +106,23 @@ private func check(_ name: String, _ info: [AnyHashable: Any]?, expectedPID: pid
 }
 
 @Test func handoffFromTheAgentIsParsed() {
-    var data = Data("MPS1".utf8)
+    let session = Data(repeating: 0x5a, count: 32)
+    var data = Data("MPS2".utf8)
     data.append(key)
+    data.append(session)
     let points: [HistoryCodec.Point] = [(1000, 0.5, 0.3, 0.2, 0.6, 10, 20, 30, 40, nil), (1005, 0.1, 0.05, 0.05, 0.6, 0, 0, 0, 0, 0.25)]
     data.append(HistoryCodec.encodePoints(points))
     let h = AgentLink.parseHandoff(data)
     #expect(h?.key == key)
+    #expect(h?.sessionKey == session)
     #expect(h?.history.count == 2)
     #expect(h?.history.first?.gpu == nil && h?.history.last?.gpu == 0.25)
     // 不是 agent 的格式：没有密钥（界面照常运行，只是不保存状态、不退出）
     #expect(AgentLink.parseHandoff(Data("hello".utf8)) == nil)
     #expect(AgentLink.parseHandoff(Data()) == nil)
+    // 旧格式（只有一把密钥）不认
+    var old = Data("MPS1".utf8); old.append(key); old.append(HistoryCodec.encodePoints(points))
+    #expect(AgentLink.parseHandoff(old) == nil)
 }
 
 // MARK: 历史读数
@@ -473,9 +481,9 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
     let body = link[start.upperBound...].prefix(700)
     #expect(body.contains("Relaunch.requested"))
     #expect(body.contains("saveState()"))
-    #expect(body.contains("post(\"relaunch\")"))
+    #expect(body.contains("postAndWaitForAck(\"relaunch\")"))
     #expect(body.contains("!exitingForIdle"))
-    #expect(body.contains("post(\"quitAll\")"))
+    #expect(body.contains("postAndWaitForAck(\"quitAll\")"))
     let app = try source("Sources/MacPulse/MacPulseApp.swift")
     #expect(app.contains("if !AgentLink.isSplit { Relaunch.launchHelperIfRequested() }"))
     #expect(app.contains("AgentBridge.shared.noteTerminating()"))
@@ -486,7 +494,7 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
     let link = try source("Sources/MacPulse/Support/AgentLink.swift")
     #expect(link.contains("DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit"))
     #expect(link.contains(#"task.arguments = ["--adopt-ui", "\(getpid())"]"#))
-    #expect(link.contains(#"var handoff = Data("MPA1".utf8)"#))
+    #expect(link.contains("AgentLink.adoptHandoff(key: key, sessionKey: newSessionKey)"))
     #expect(link.contains("agentRelaunches.count < 3"))
     let agent = try source("Agent/MacPulseAgent.m")
     #expect(agent.contains("[self adoptUI:(pid_t)[args[adopt + 1] intValue]];"))

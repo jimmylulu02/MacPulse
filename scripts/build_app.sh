@@ -42,98 +42,100 @@ for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app
     exit 1
   fi
 done
+
+# 先把要从仓库里读的都读好（之后工作目录换成 build，源文件一律用绝对路径）
+# 最低系统版本从 Package.swift 读（platforms: [.macOS("26.0")]）
+MIN_OS="$(grep -o 'macOS("[0-9.]*")' Package.swift | head -1 | sed 's/.*("\(.*\)")/\1/')"
+if [ -z "$MIN_OS" ]; then
+  echo "拒绝继续：没能从 Package.swift 读出最低系统版本。" >&2
+  exit 1
+fi
+# 链接的系统框架直接从 Package.swift 读，避免两处不一致
+FRAMEWORKS=()
+for fw in $(grep -o 'linkedFramework("[A-Za-z0-9_]*")' Package.swift | sed 's/.*("\(.*\)")/\1/'); do
+  FRAMEWORKS+=(-framework "$fw")
+done
+CORE_SOURCES=()
+while IFS= read -r f; do CORE_SOURCES+=("$ROOT/$f"); done < <(find Sources/PulseCore -name '*.swift' | sort)
+APP_SOURCES=()
+while IFS= read -r f; do APP_SOURCES+=("$ROOT/$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
+# 图标已经提交在仓库里；没有时才现画（直接写 Resources/AppIcon.icns，不留中间文件）
+if [ ! -f Resources/AppIcon.icns ]; then
+  swift scripts/make_icon.swift "$ROOT" >/dev/null
+fi
+ICON="$ROOT/Resources/AppIcon.icns"
+
+# 在 build/ 里删、建任何东西之前：只解析一次 build 的真实位置，进去并核对它就是仓库里的 build，
+# 之后只用相对路径。编译要一分钟左右，即使有人这时把 build 换成指向别处的链接，
+# 删和建也只发生在已核对过的这个目录里（当前目录跟着目录本身走，不跟着名字走）。
 mkdir -p build
-if [ "$(cd build && pwd -P)" != "$ROOT/build" ]; then
+cd -P build
+if [ "$(pwd -P)" != "$ROOT/build" ]; then
   echo "拒绝继续：build 目录不在仓库里。" >&2
   exit 1
 fi
+BUILD_DIR="$(pwd -P)"
+for path in MacPulse.app MacPulse.app.stage MacPulse.app.dSYM MacPulse.app.dSYM.tmp obj MacPulseAgent AppIcon.iconset; do
+  if [ -L "$path" ]; then
+    echo "拒绝继续：build/$path 是符号链接。" >&2
+    exit 1
+  fi
+done
 
 # 正式版按体积优化：-Osize + 整个程序一起做链接时优化（LTO），再去掉符号表。
 # 程序文件从 6.2 MB 降到约 1.7 MB，界面和功能不变。
 # 遇到 LTO 相关的编译问题时，可以用 MACPULSE_LTO=0 scripts/build_app.sh 退回 swift build（同样 -Osize + 去符号，约 2.1 MB）。
-OBJ=build/obj
+OBJ=obj
 # 上一次 LTO 编译留下的中间文件这次用不上（LTO 每次从头编译），先删掉
 rm -rf "./$OBJ"
 if [ "${MACPULSE_LTO:-1}" = "0" ]; then
-  swift build -c release --product MacPulse
-  BIN="$(swift build -c release --show-bin-path)/MacPulse"
+  # swift build 只写仓库里的 .build，不碰 build/
+  (cd "$ROOT" && swift build -c release --product MacPulse)
+  BIN="$(cd "$ROOT" && swift build -c release --show-bin-path)/MacPulse"
 else
-  mkdir -p "$OBJ"
+  mkdir -p "./$OBJ"
   SDK="$(xcrun --show-sdk-path)"
-  # 最低系统版本也从 Package.swift 读（platforms: [.macOS("26.0")]）
-  MIN_OS="$(grep -o 'macOS("[0-9.]*")' Package.swift | head -1 | sed 's/.*("\(.*\)")/\1/')"
-  if [ -z "$MIN_OS" ]; then
-    echo "拒绝继续：没能从 Package.swift 读出最低系统版本。" >&2
-    exit 1
-  fi
   TARGET="$(uname -m)-apple-macos$MIN_OS"
   # 和 Package.swift 保持一致：语言模式 5、package 访问级别、SWIFT_PACKAGE；不定义 DEBUG（调试开关不会编进来）
   SWIFTFLAGS=(-sdk "$SDK" -target "$TARGET" -swift-version 5 -Osize -wmo -parse-as-library
     -package-name MacPulse -DSWIFT_PACKAGE -lto=llvm-full
     -Xfrontend -internalize-at-link
     -Xfrontend -sil-inline-caller-benefit-reduction-factor -Xfrontend 8)
-  # 链接的系统框架直接从 Package.swift 读，避免两处不一致
-  FRAMEWORKS=()
-  for fw in $(grep -o 'linkedFramework("[A-Za-z0-9_]*")' Package.swift | sed 's/.*("\(.*\)")/\1/'); do
-    FRAMEWORKS+=(-framework "$fw")
-  done
-  CORE_SOURCES=()
-  while IFS= read -r f; do CORE_SOURCES+=("$f"); done < <(find Sources/PulseCore -name '*.swift' | sort)
-  APP_SOURCES=()
-  while IFS= read -r f; do APP_SOURCES+=("$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
   swiftc "${SWIFTFLAGS[@]}" -module-name PulseCore \
-    -emit-module -emit-module-path "$OBJ/PulseCore.swiftmodule" \
-    -c "${CORE_SOURCES[@]}" -o "$OBJ/PulseCore.o"
-  swiftc "${SWIFTFLAGS[@]}" -module-name MacPulse -I "$OBJ" \
-    -c "${APP_SOURCES[@]}" -o "$OBJ/MacPulse.o"
+    -emit-module -emit-module-path "./$OBJ/PulseCore.swiftmodule" \
+    -c "${CORE_SOURCES[@]}" -o "./$OBJ/PulseCore.o"
+  swiftc "${SWIFTFLAGS[@]}" -module-name MacPulse -I "./$OBJ" \
+    -c "${APP_SOURCES[@]}" -o "./$OBJ/MacPulse.o"
   # -no_exported_symbols：主程序不需要导出符号（-internalize-at-link 已假定整个程序在这一次链接里）
   # -machine-outliner-reruns：把重复的机器指令片段多合并几轮
   # -platform_version：程序里记的 SDK 版本和 swift build 出来的一样，等于最低系统版本（26.0）。
   #   系统框架（SwiftUI 等）按这个版本决定用新旧哪套行为，写成 27.0 时设置页文字的显示方式就变了。
   swiftc -sdk "$SDK" -target "$TARGET" -Osize -lto=llvm-full -emit-executable \
-    "$OBJ/PulseCore.o" "$OBJ/MacPulse.o" \
+    "./$OBJ/PulseCore.o" "./$OBJ/MacPulse.o" \
     -no-stdlib-rpath -Xlinker -rpath -Xlinker /usr/lib/swift \
     -Xlinker -dead_strip -Xlinker -no_exported_symbols \
     -Xlinker -mllvm -Xlinker -machine-outliner-reruns=3 \
     -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_OS" -Xlinker "$MIN_OS" \
-    "${FRAMEWORKS[@]}" -o "$OBJ/MacPulse"
-  BIN="$ROOT/$OBJ/MacPulse"
+    "${FRAMEWORKS[@]}" -o "./$OBJ/MacPulse"
+  BIN="$BUILD_DIR/$OBJ/MacPulse"
 fi
 # 「测速时退出」自检只能出现在调试版里（含有或没能检查都会停下）
-bash scripts/check_no_drill.sh "$BIN"
+bash "$ROOT/scripts/check_no_drill.sh" "$BIN"
 
 # 菜单栏常驻进程（agent）：纯 Objective-C + AppKit，约 70 KB，平时只有它在跑（见 Agent/MacPulseAgent.m）。
 # 它是应用包的 CFBundleExecutable（Contents/MacOS/MacPulse）；完整的 SwiftUI 界面是 Contents/MacOS/MacPulseUI，按需启动。
-AGENT_BIN="$ROOT/build/MacPulseAgent"
-clang -fobjc-arc -Os -Wall -Werror -mmacosx-version-min="$(grep -o 'macOS("[0-9.]*")' Package.swift | head -1 | sed 's/.*("\(.*\)")/\1/')" \
+AGENT_BIN=./MacPulseAgent
+clang -fobjc-arc -Os -Wall -Werror -mmacosx-version-min="$MIN_OS" \
   -framework AppKit -framework IOKit -Wl,-dead_strip \
   "$ROOT/Agent/MacPulseAgent.m" -o "$AGENT_BIN"
 strip -x "$AGENT_BIN"
 
-# 图标已经提交在仓库里；没有时才现画（直接写 Resources/AppIcon.icns，不留中间文件）
-if [ ! -f Resources/AppIcon.icns ]; then
-  swift scripts/make_icon.swift "$PWD" >/dev/null
-fi
 # 旧版本画图标时会在 build/ 里留下约 1 MB 的 AppIcon.iconset，用不到了
-rm -rf build/AppIcon.iconset
+rm -rf ./AppIcon.iconset
 
-ICON="$ROOT/Resources/AppIcon.icns"
-# 编译要一分钟左右：先进入 build 的真实目录、核对它就是仓库里的 build，之后只用相对路径，
-# 即使有人这时把 build 换成指向别处的链接，删和建也只发生在已核对过的这个目录里。
-cd -P build
-if [ "$(pwd -P)" != "$ROOT/build" ]; then
-  echo "拒绝继续：build 目录在编译期间被改动了。" >&2
-  exit 1
-fi
 APP=MacPulse.app
 STAGE=MacPulse.app.stage
 DSYM=MacPulse.app.dSYM
-for path in "$APP" "$STAGE" "$DSYM" "$DSYM.tmp" obj; do
-  if [ -L "$path" ]; then
-    echo "拒绝继续：build/$path 是符号链接。" >&2
-    exit 1
-  fi
-done
 # 旧版本留下的没去符号的整份程序（约 4.5 MB），现在改成更小的 dSYM
 rm -rf "./$STAGE" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources/en.lproj" "$STAGE/Contents/Resources/zh-Hans.lproj"
@@ -153,7 +155,7 @@ fi
 strip "$STAGE/Contents/MacOS/MacPulseUI"
 # 中间文件（约 19 MB）默认不留；MACPULSE_KEEP_OBJ=1 时保留，方便排查编译问题
 if [ "${MACPULSE_KEEP_OBJ:-0}" != "1" ]; then
-  rm -rf ./obj
+  rm -rf "./$OBJ"
 fi
 cp "$ICON" "$STAGE/Contents/Resources/AppIcon.icns"
 # 空的语言目录让系统菜单（编辑、窗口…）能按所选语言显示

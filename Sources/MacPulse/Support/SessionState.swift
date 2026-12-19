@@ -9,7 +9,8 @@ import PulseCore
 ///
 /// 怎么存：JSON → zlib 压缩，前面加 HMAC-SHA256（密钥只在 agent 的内存里，经管道交给界面），
 /// 写在 ~/Library/Caches/<bundle id>/session.state（目录 0700、文件 0600，先写临时文件再改名）。
-/// 读回时签名不对、太大、格式不对的一律不用；读回后马上删掉，下次退出时再写新的（新的扫描结果就取代了旧的）。
+/// 读回时签名不对、太大、格式不对的一律不用，也不删（可能是另一份 MacPulse 的）；签名对的读回后马上删掉，
+/// 下次退出时再写新的（新的扫描结果就取代了旧的）。
 /// 用户选了退出时 agent 删掉它，下次打开是全新的一次（和以前退出应用一样）。
 ///
 /// 删除安全：读回来的扫描结果连同扫描时的文件身份（卷、inode、类型、大小、修改时间）一起恢复，
@@ -57,23 +58,37 @@ enum SessionStore {
         return writeAtomically(data, name: fileName, prefix: ".session-")
     }
 
-    /// 读回并删掉文件。没有、读不出、签名不对都返回 nil。
-    static func load(key: Data) -> SessionSnapshot? {
-        let url = directory.appendingPathComponent(fileName)
-        defer { unlink(url.path) }
-        guard let data = readOwnedFile(url, limit: maxStoredBytes + 36) else { return nil }
-        return decode(data, key: key)
+    /// 读回。签名核对通过才删掉文件；没有、读不出、签名不对都返回 nil，文件原样不动
+    /// （签名不对的可能是另一个 agent 的界面存的，不能替它删）。
+    static func load(key: Data, directory dir: URL = directory) -> SessionSnapshot? {
+        let url = dir.appendingPathComponent(fileName)
+        guard let data = readOwnedFile(url, limit: maxStoredBytes + 36), let snapshot = decode(data, key: key) else { return nil }
+        unlink(url.path)
+        return snapshot
     }
 
-    /// 先写同目录下的临时文件（0600）再改名，目录不存在就建（0700）。目录或文件是符号链接时不写。
-    @discardableResult
-    static func writeAtomically(_ data: Data, name: String, prefix: String) -> Bool {
-        let dir = directory
+    /// 打开缓存目录（不存在就建）：不跟随符号链接，确认是自己的目录后每次都设回 0700（以前建好后被改过权限也改回来）。
+    /// 返回目录描述符，调用方负责关；失败返回 -1。
+    static func openDirectory(_ dir: URL) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return -1 }
         var st = stat()
-        guard lstat(dir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid() else { return false }
-        let tmp = dir.appendingPathComponent(prefix + UUID().uuidString)
-        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid(), fchmod(fd, 0o700) == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    /// 先写同目录下的临时文件（0600）再改名，都相对于上面核对过的目录描述符。目录或文件是符号链接时不写。
+    @discardableResult
+    static func writeAtomically(_ data: Data, name: String, prefix: String, directory dir: URL = directory) -> Bool {
+        let dirFD = openDirectory(dir)
+        guard dirFD >= 0 else { return false }
+        defer { close(dirFD) }
+        let tmp = prefix + UUID().uuidString
+        let fd = openat(dirFD, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return false }
         let ok = data.withUnsafeBytes { buf -> Bool in
             var off = 0
@@ -85,8 +100,8 @@ enum SessionStore {
             return true
         }
         close(fd)
-        guard ok, rename(tmp.path, dir.appendingPathComponent(name).path) == 0 else {
-            unlink(tmp.path)
+        guard ok, renameat(dirFD, tmp, dirFD, name) == 0 else {
+            unlinkat(dirFD, tmp, 0)
             return false
         }
         return true

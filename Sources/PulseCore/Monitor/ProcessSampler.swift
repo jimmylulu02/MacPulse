@@ -41,9 +41,9 @@ final class ProcessSampler {
                 var process = metrics
                 let pid = process.pid
                 process.executablePath = Self.executablePath(pid)
-                process.name = Self.processName(pid)
+                process.name = Self.displayName(Self.processName(pid)
                     ?? process.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent }
-                    ?? String(pid)
+                    ?? String(pid), executablePath: process.executablePath)
                 if let uid = Self.bsdInfo(pid)?.pbi_uid {
                     if let cached = names[uid] {
                         process.user = cached
@@ -55,6 +55,14 @@ final class ProcessSampler {
                 return process
             }
         }
+    }
+
+    /// MacPulse 的界面进程的程序文件叫 MacPulseUI（应用包里只能有一个 Contents/MacOS/MacPulse，那是菜单栏常驻进程），
+    /// 进程列表里照以前一样显示成「MacPulse」。只认应用包里 Contents/MacOS/MacPulseUI 这个位置。
+    static func displayName(_ name: String, executablePath: String?) -> String {
+        guard let executablePath, executablePath.hasSuffix(".app/Contents/MacOS/MacPulseUI"),
+              name == "MacPulseUI" || name == "MacPulse" else { return name }
+        return "MacPulse"
     }
 
     /// 结束了会注销整个图形会话的程序。

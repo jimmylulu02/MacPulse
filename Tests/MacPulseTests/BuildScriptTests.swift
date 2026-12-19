@@ -38,3 +38,34 @@ private func position(of needle: String, in text: String) -> String.Index? {
     #expect(script.contains("<string>$BUNDLE_ID</string>"))
     #expect(script.contains("MACPULSE_BUNDLE_ID:-com.macpulse.app"))
 }
+
+/// build/ 里的每一次删、建、写都发生在「只解析一次 build、进去核对过」之后，并且之后只用相对路径：
+/// 编译期间有人把 build 换成指向别处的链接，也删不到、写不到仓库外。
+@Test func buildScriptResolvesBuildOnceBeforeTouchingIt() throws {
+    let script = try buildScript()
+    let resolve = try #require(position(of: "\ncd -P build\n", in: script))
+    let check = try #require(position(of: "if [ \"$(pwd -P)\" != \"$ROOT/build\" ]; then", in: script))
+    #expect(resolve < check)
+    // 只有这一处 cd -P build（不再在中途重新解析）
+    #expect(script.components(separatedBy: "cd -P build").count == 2)
+    let lines = script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    let resolveLine = try #require(lines.firstIndex(of: "cd -P build"))
+    for (index, raw) in lines.enumerated() {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.hasPrefix("#") else { continue }
+        let writes = line.hasPrefix("rm ") || line.hasPrefix("mkdir ") || line.hasPrefix("cp ") || line.hasPrefix("mv ")
+            || line.hasPrefix("ditto ") || line.hasPrefix("strip ") || line.hasPrefix("dsymutil ") || line.hasPrefix(": >")
+            || line.hasPrefix("cat >") || (line.contains(" -o ") && !line.contains("grep -o")) || line.contains("-emit-module-path")
+        guard writes else { continue }
+        // 唯一的例外：解析前建出 build 本身；--clean-build 删的是仓库里的 .build（不在 build/ 里）
+        if line == "mkdir -p build" || line == "rm -rf ./.build" { continue }
+        #expect(index > resolveLine, "第 \(index + 1) 行在解析 build 之前就写了：\(line)")
+        // 之后不再用 build/ 开头的路径（会重新按名字解析）
+        #expect(!line.contains(" build/"), "第 \(index + 1) 行：\(line)")
+    }
+    #expect(script.contains("rm -rf ./AppIcon.iconset"))
+    #expect(!script.contains("rm -rf build/AppIcon.iconset"))
+    // 源文件、脚本在 cd 之后用绝对路径
+    #expect(script.contains("CORE_SOURCES+=(\"$ROOT/$f\")") && script.contains("\"$ROOT/Agent/MacPulseAgent.m\""))
+    #expect(script.contains("bash \"$ROOT/scripts/check_no_drill.sh\" \"$BIN\""))
+}
