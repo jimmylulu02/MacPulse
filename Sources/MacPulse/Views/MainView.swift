@@ -29,8 +29,8 @@ struct MainView: View {
             detail(for: model.selection ?? .overview)
                 .navigationTitle((model.selection ?? .overview).title)
         }
-        .onAppear { model.setMainWindowVisible(true) }
         .onDisappear { model.setMainWindowVisible(false) }
+        // 看不看得见只听窗口自己的遮挡状态（onAppear 不算：窗口可能一打开就被挡住或屏幕锁着）。
         // 最小化、被挡住、切到别的桌面时也算看不见：放慢采样，读数换了也不做动画
         .onWindowVisibilityChange { model.setMainWindowVisible($0) }
         .environment(\.liveReadings, model.mainWindowVisible)

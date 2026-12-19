@@ -20,6 +20,9 @@ private func viewSource(_ name: String) throws -> String {
     #expect(main.contains(".onWindowVisibilityChange"))
     #expect(panel.contains(".environment(\\.liveReadings, model.panelVisible)"))
     #expect(panel.contains(".onWindowVisibilityChange"))
+    // onAppear 不能直接把窗口算成看得见：一打开就被挡住或屏幕锁着时收不到遮挡通知，会一直按看得见采样、做动画
+    #expect(!main.contains("onAppear { model.setMainWindowVisible(true)"))
+    #expect(!panel.contains("onAppear { model.setPanelVisible(true)"))
     // 面板里的读数动画都走 readingMotion（看不见时为 nil），不能直接写 PanelMotion.value(reduceMotion: reduceMotion)
     #expect(!panel.contains(".animation(PanelMotion.value(reduceMotion: reduceMotion)"))
     // 公共的滚动数字和读数动效都看 liveReadings

@@ -45,8 +45,14 @@ private struct WindowVisibilityProbe: NSViewRepresentable {
                     MainActor.assumeIsolated { self?.check(closing: closing) }
                 })
             }
-            // 刚放进窗口时窗口往往还没显示出来：这时只在已经看得见时才报，看不见的话等遮挡状态的通知
-            if isWindowVisible(window) { report(true) }
+            // 刚放进窗口时窗口往往还没摆上屏幕：看得见就马上报，否则等这一轮界面更新完再看一眼。
+            // 窗口一打开就被挡住（或屏幕锁着）时遮挡状态一直不变、收不到通知，只能靠这一眼报「看不见」；
+            // 之后真的露出来时会收到遮挡状态的通知。
+            if isWindowVisible(window) {
+                report(true)
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.check(closing: false) }
+            }
         }
 
         private func isWindowVisible(_ window: NSWindow) -> Bool {
