@@ -140,8 +140,12 @@ typedef enum {
 /// SIGKILL 是「强制退出」用的信号，进程自己收不到，只有带着标记时才算崩溃。
 static __attribute__((unused)) UIExitKind ClassifyUIExit(int exitSignal, int announced, int hasMarker) {
     if (exitSignal > 0) {
-        if (exitSignal != SIGKILL) return UIExitCrashed;
-        return hasMarker ? UIExitCrashed : UIExitForceQuit;
+        if (hasMarker) return UIExitCrashed;
+        // 用户或系统叫它结束的信号（强制退出、kill、Ctrl-C、终端关掉）：和以前单进程时一样，整个应用一起退出。
+        // 其他信号（SEGV、BUS、栈溢出等）没写下标记也算崩溃：agent 留着
+        if (exitSignal == SIGKILL || exitSignal == SIGTERM || exitSignal == SIGINT || exitSignal == SIGHUP || exitSignal == SIGQUIT)
+            return UIExitForceQuit;
+        return UIExitCrashed;
     }
     if (exitSignal == 0) return announced ? UIExitClean : UIExitWaitThenClean;
     if (hasMarker) return UIExitCrashed;

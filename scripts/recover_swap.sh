@@ -24,7 +24,13 @@ for path in "$APP" "$OLD" "$DSYM" "$DSYM_OLD"; do
   fi
 done
 
-if [ -d "./$OLD" ]; then
+app_ok() { [ -d "./$APP" ] && codesign --verify --strict "./$APP" >/dev/null 2>&1; }
+
+if [ -d "./$OLD" ] && app_ok; then
+  # 新的应用包已经完整放好、签名核对通过：只是最后删 .old 时被打断。留着新的，旧的两样删掉
+  # （删到一半的 .old 绝不能盖回去）；新 dSYM 没放好的话，下面的 UUID 核对会把对不上的删掉
+  rm -rf "./$OLD" "./$DSYM_OLD"
+elif [ -d "./$OLD" ]; then
   if [ -e "./$DSYM_OLD" ]; then
     rm -rf "./$DSYM"
     mv "./$DSYM_OLD" "./$DSYM"

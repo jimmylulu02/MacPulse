@@ -392,12 +392,15 @@ final class UninstallerModel {
               let oldID = s.previousApp?.bundleIdentifier, let newID = selectedApp?.bundleIdentifier, oldID == newID
         else { return }
         // 按路径带勾选之前先核对身份：这个路径上现在已经不是当时那个文件 / 目录了（或当时没记下身份），
-        // 不照搬之前的勾选（手动勾的不带过去），当作新出现的项目：按这次重新算的默认规则（isExclusive 等，
-        // 用的是现在的身份）勾。例如应用原子改写了自己的偏好设置文件，默认勾的照旧勾着
+        // 只在「之前勾着」并且「按这次重新算的默认规则（isExclusive 等，用的是现在的身份）也该勾」时才勾：
+        // 手动勾的不带过去，用户取消勾选的也绝不会被重新勾上。例如应用原子改写了自己的偏好设置文件，默认勾的照旧勾着
         let changed = Set(s.ids.filter { id in s.identities[id] == nil || s.identities[id] != leftoverIdentities[id] })
-        leftoverSelection = Self.carriedSelection(
-            previousIDs: s.ids.subtracting(changed), previousSelection: s.selection.subtracting(changed),
-            newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
+        let newDefaults = leftoverSelection
+        let carried = Self.carriedSelection(
+            previousIDs: s.ids, previousSelection: s.selection.subtracting(changed),
+            newIDs: Set(leftovers.map(\.id)), newDefaults: newDefaults, sharedData: sharedIdentifierWarning)
+        leftoverSelection = sharedIdentifierWarning
+            ? carried : carried.union(changed.intersection(s.selection).intersection(newDefaults))
     }
 
     func select(_ id: String?) async {

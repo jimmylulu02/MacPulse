@@ -228,12 +228,27 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     same.applyCarry(snapshot, selectGeneration: same.leftoverGeneration)
     #expect(same.leftoverSelection == [b])
 
-    // 同一路径上换了东西（身份变了）：之前的选择不按路径照搬，按这次重新算的默认勾选（第八轮；第七轮时一律不勾）。
-    // 用户取消了的 a 换过了：默认勾回来；没换过的 b 照用户的选择
+    // 同一路径上换了东西（身份变了）：只有「之前勾着」并且「这次默认也勾」才勾。
+    // 用户取消了的 a 换过了：绝不重新勾上（否则会把用户不想删的东西移到废纸篓）；没换过的 b 照用户的选择
     let swapped = model(selectedApp: old)
     swapped.leftoverIdentities[a] = FileIdentity(device: 1, inode: 99, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
     swapped.applyCarry(snapshot, selectGeneration: swapped.leftoverGeneration)
-    #expect(swapped.leftoverSelection == [a, b])
+    #expect(swapped.leftoverSelection == [b])
+
+    // 之前勾着的 b 换过了：这次默认也勾 → 照旧勾着（例如应用原子改写了自己的偏好设置文件）
+    let bothTicked = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [a, b], selection: [a, b], hadLeftovers: true,
+                                                    identities: identities)
+    let rewritten = model(selectedApp: old)
+    rewritten.leftoverIdentities[b] = FileIdentity(device: 1, inode: 98, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
+    rewritten.applyCarry(bothTicked, selectGeneration: rewritten.leftoverGeneration)
+    #expect(rewritten.leftoverSelection == [a, b])
+
+    // 之前勾着的 b 换过了，但这次默认不勾（例如换成了别的应用也在用的东西）→ 不勾
+    let notDefault = model(selectedApp: old)
+    notDefault.leftoverSelection = [a]
+    notDefault.leftoverIdentities[b] = FileIdentity(device: 1, inode: 97, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
+    notDefault.applyCarry(bothTicked, selectGeneration: notDefault.leftoverGeneration)
+    #expect(notDefault.leftoverSelection == [a])
 
     // 期间用户又选了一次，本次结果已被更新的一次取代：不动当前勾选
     let superseded = model(selectedApp: old)

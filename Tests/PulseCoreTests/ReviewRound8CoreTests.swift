@@ -54,6 +54,11 @@ private func withTimeout<T: Sendable>(_ seconds: Double, unblocking fifo: URL, _
     try content.write(to: elsewhere)
     try FileManager.default.createSymbolicLink(at: plist, withDestinationURL: elsewhere)
     #expect(!LaunchItems.contentStillMatches(item) && LaunchItems.plistLabel(at: plist) == nil)
+    // 但扫描列表时跟随（和以前一样）：launchd 会加载链接过来的 plist，例如 Homebrew 旧说明里的 ln -s，风险检查也要看得到它
+    let listed = LaunchItems.scan(home: home, includeGlobal: false)
+    #expect(listed.count == 1 && listed.first?.label == "com.vendor.fifo")
+    // 列出来了，移除时的核对仍不跟随链接：不会通过
+    if let linked = listed.first { #expect(!LaunchItems.contentStillMatches(linked) && !LaunchItems.labelStillMatches(linked)) }
 
     // 太大：不读
     try FileManager.default.removeItem(at: plist)
@@ -70,5 +75,5 @@ private func withTimeout<T: Sendable>(_ seconds: Double, unblocking fifo: URL, _
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let source = try String(contentsOf: root.appendingPathComponent("Sources/PulseCore/Operations/LaunchItems.swift"), encoding: .utf8)
     #expect(!source.contains("Data(contentsOf:"))
-    #expect(source.contains("open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)"))
+    #expect(source.contains("open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followSymlinks ? 0 : O_NOFOLLOW))"))
 }

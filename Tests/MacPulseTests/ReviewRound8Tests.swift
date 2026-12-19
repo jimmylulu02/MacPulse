@@ -48,7 +48,7 @@ private let harnessSource = #"""
 
 int main(int argc, char **argv) {
     if (strcmp(argv[1], "classify") == 0) {
-        int sigs[] = { 0, -1, SIGSEGV, SIGABRT, SIGBUS, SIGTERM, SIGKILL };
+        int sigs[] = { 0, -1, SIGSEGV, SIGABRT, SIGBUS, SIGTERM, SIGKILL, SIGINT, SIGHUP };
         for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
             for (int announced = 0; announced < 2; announced++)
                 for (int marker = 0; marker < 2; marker++)
@@ -97,11 +97,15 @@ private let harness: URL? = {
         table["\(f[0]) \(f[1]) \(f[2])"] = Int(f[3])
     }
     let clean = 0, crashed = 1, forceQuit = 2, waitClean = 3, waitQuit = 4
-    for sig in [SIGSEGV, SIGABRT, SIGBUS, SIGTERM] {
+    for sig in [SIGSEGV, SIGABRT, SIGBUS] {
         for a in 0...1 { for m in 0...1 { #expect(table["\(sig) \(a) \(m)"] == crashed, "signal \(sig)") } }
     }
+    // kill（SIGTERM）和强制退出一样：没有崩溃标记就整个应用一起退出（以前单进程时 kill 就是退出）
+    #expect(table["15 0 0"] == forceQuit && table["15 1 0"] == forceQuit)
+    #expect(table["15 0 1"] == crashed && table["15 1 1"] == crashed)
     #expect(table["9 0 0"] == forceQuit && table["9 1 0"] == forceQuit)
     #expect(table["9 0 1"] == crashed && table["9 1 1"] == crashed)
+    #expect(table["2 0 0"] == forceQuit && table["1 0 0"] == forceQuit)
     #expect(table["0 1 0"] == clean && table["0 1 1"] == clean)
     #expect(table["0 0 0"] == waitClean && table["0 0 1"] == waitClean)
     #expect(table["-1 1 0"] == clean)
@@ -293,6 +297,20 @@ private struct FakeBuild {
     #expect(try b.recover() == 0)
     #expect(b.exists("MacPulse.app") && !b.exists("MacPulse.app.dSYM"))
 
+    // 新的一套完整放好、签名核对通过，只是删 .old 时被打断（.old 删了一半）：留着新的，删了一半的 .old 绝不盖回去
+    try b.reset()
+    try b.app("MacPulse.app", binary: b.binB)
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "MacPulseUI", "CFBundleIdentifier": "com.macpulse.swaptest",
+                                                          "CFBundlePackageType": "APPL"], format: .xml, options: 0)
+        .write(to: b.dir.appendingPathComponent("MacPulse.app/Contents/Info.plist"))
+    #expect(try run("/usr/bin/codesign", ["--force", "--sign", "-", b.dir.appendingPathComponent("MacPulse.app").path]).status == 0)
+    try b.dsym("MacPulse.app.dSYM", from: b.dsymB)
+    try FileManager.default.createDirectory(at: b.dir.appendingPathComponent("MacPulse.app.old/Contents"), withIntermediateDirectories: true)
+    try b.dsym("MacPulse.app.dSYM.old", from: b.dsymA)
+    #expect(try b.recover() == 0)
+    #expect(try b.uuid(ui) == String(uuidB) && b.exists("MacPulse.app.dSYM"))
+    #expect(!b.exists("MacPulse.app.old") && !b.exists("MacPulse.app.dSYM.old"))
+
     // .old 是符号链接：不动，停下
     try b.reset()
     try FileManager.default.createSymbolicLink(at: b.dir.appendingPathComponent("MacPulse.app.old"), withDestinationURL: b.dir.appendingPathComponent("src"))
@@ -322,7 +340,7 @@ private func identity(_ inode: UInt64, regular: Bool = false) -> FileIdentity {
 /// 重新读取（或界面重新打开）后，身份变了的项目按这次的默认规则重新勾：默认勾的（例如被原子改写的偏好设置）勾回来，
 /// 手动勾的不带过去；没变的照用户之前的选择。
 @MainActor
-@Test func changedLeftoversGetTheirDefaultTickBack() {
+@Test func changedLeftoversKeepTheirTickOnlyIfTickedBeforeAndByDefault() {
     let prefs = "/L/Preferences/com.vendor.editor.plist"      // 专属：默认勾
     let caches = "/L/Caches/com.vendor.editor"                 // 专属：默认勾
     let byName = "/L/Application Support/Editor"               // 按名字匹配：默认不勾
@@ -345,7 +363,7 @@ private func identity(_ inode: UInt64, regular: Bool = false) -> FileIdentity {
     m.applyCarry(snapshot, selectGeneration: m.leftoverGeneration)
     #expect(m.leftoverSelection == [prefs], "prefs 按默认勾；caches 照用户取消；换过的 byName 手动勾不带过去")
 
-    // 用户之前把 prefs 取消了，它又被改写：按默认规则勾回来（以前一律不勾，相当于悄悄取消了默认勾选）
+    // 用户之前把 prefs 取消了，它又被改写：保持不勾。用户取消的绝不重新勾上，否则卸载时会把用户不想删的文件移到废纸篓
     let m2 = UninstallerModel()
     m2.apps = [old]
     m2.selectedID = old.id
@@ -355,7 +373,7 @@ private func identity(_ inode: UInt64, regular: Bool = false) -> FileIdentity {
     let unticked = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [prefs, caches, byName],
                                                   selection: [caches], hadLeftovers: true, identities: before)
     m2.applyCarry(unticked, selectGeneration: m2.leftoverGeneration)
-    #expect(m2.leftoverSelection == [prefs, caches])
+    #expect(m2.leftoverSelection == [caches])
 }
 
 /// 删残留的那一刻应用（按 bundle id）没在跑：被它改写过的普通文件（同一路径、同一个卷、还是普通文件）按现在的样子删，

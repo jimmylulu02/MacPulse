@@ -121,10 +121,11 @@ enum LaunchItems {
     /// 启动项配置文件最大读多少（正常的 plist 只有几 KB）。
     static let readLimit = 1 << 20
 
-    /// 读一个启动项配置文件：不跟随符号链接，带 O_NONBLOCK 打开（核对类型之前被换成 FIFO 的不会卡在 open 上），
+    /// 读一个启动项配置文件：带 O_NONBLOCK 打开（核对类型之前被换成 FIFO 的不会卡在 open 上），
     /// 打开后用 fstat 核对是普通文件、不超过 limit，再从同一个描述符读（核对和读的是同一个文件）。否则 nil。
-    static func readRegularFile(_ url: URL, limit: Int = readLimit) -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    /// 移除时的核对不跟随符号链接；扫描列表时跟随（launchd 也会加载链接过来的 plist，和以前一样要列出来）。
+    static func readRegularFile(_ url: URL, limit: Int = readLimit, followSymlinks: Bool = false) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followSymlinks ? 0 : O_NOFOLLOW))
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
@@ -189,7 +190,7 @@ enum LaunchItems {
     }
 
     private static func load(plist: URL, scope: LaunchItemScope) -> LaunchItem? {
-        guard let data = readRegularFile(plist),
+        guard let data = readRegularFile(plist, followSymlinks: true),
               let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         else { return nil }
 
