@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// 菜单栏上的图标（可选带一个数字）。图标用 SF 符号，系统自动适配浅色/深色菜单栏。
+/// 数字读 menuBarCPU / menuBarMemory：只在显示的百分数变了时才更新，图标不用每次采样都重画。
 struct MenuBarLabel: View {
     let model: AppModel
     let prefs: Prefs
@@ -99,11 +100,11 @@ struct MenuBarLabel: View {
             Image(systemName: symbol)
                 .accessibilityLabel("MacPulse")
         case .cpu:
-            Label(Fmt.percent(model.snapshot?.cpu.total ?? 0), systemImage: symbol)
+            Label(Fmt.percent(model.menuBarCPU), systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
         case .memory:
-            Label(Fmt.percent(model.memoryFraction), systemImage: symbol)
+            Label(Fmt.percent(model.menuBarMemory), systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
         }

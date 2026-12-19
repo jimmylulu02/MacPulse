@@ -190,10 +190,16 @@ struct JunkScan {
                 at: url, includingPropertiesForKeys: Array(Self.itemKeys), options: [],
                 errorHandler: { unreadable.append(($0, $1)); return true }
             )
-            while !Task.isCancelled, let entry = iterator?.nextObject() as? URL {
-                guard let entryValues = metadata(entry, category: category, keys: Self.itemKeys),
-                      entryValues.isDirectory != true, entryValues.isSymbolicLink != true else { continue }
-                total += countFile(entry, values: entryValues, category: category)
+            // 逐项清掉枚举器留下的自动释放对象，大缓存目录里几十万个文件时内存不会一路涨上去
+            while !Task.isCancelled {
+                let more = autoreleasepool { () -> Bool in
+                    guard let entry = iterator?.nextObject() as? URL else { return false }
+                    guard let entryValues = metadata(entry, category: category, keys: Self.itemKeys),
+                          entryValues.isDirectory != true, entryValues.isSymbolicLink != true else { return true }
+                    total += countFile(entry, values: entryValues, category: category)
+                    return true
+                }
+                if !more { break }
             }
             for (path, error) in unreadable {
                 record(error, at: path, category: category)

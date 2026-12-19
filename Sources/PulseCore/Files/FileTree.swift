@@ -23,14 +23,21 @@ enum FileTree {
         ) else { return 0 }
 
         var size: UInt64 = 0
-        for case let entry as URL in entries {
-            if isCancelled() { break }
-            guard let metadata = try? entry.resourceValues(forKeys: sizeKeys) else { continue }
-            if metadata.isSymbolicLink == true {
-                entries.skipDescendants()
-            } else if metadata.isDirectory != true {
-                size += allocatedBytes(metadata)
+        // 逐项清掉枚举器留下的自动释放对象（读取应用列表时每个应用包都要整个走一遍）
+        while true {
+            let more = autoreleasepool { () -> Bool in
+                guard let entry = entries.nextObject() else { return false }
+                if isCancelled() { return false }
+                guard let entry = entry as? URL,
+                      let metadata = try? entry.resourceValues(forKeys: sizeKeys) else { return true }
+                if metadata.isSymbolicLink == true {
+                    entries.skipDescendants()
+                } else if metadata.isDirectory != true {
+                    size += allocatedBytes(metadata)
+                }
+                return true
             }
+            if !more { break }
         }
         return size
     }
