@@ -143,6 +143,89 @@ import Testing
     #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
 }
 
+@Test func removalLogIsArchivedAsGzipWithoutLosingLines() throws {
+    let fixture = try CleaningFixture()
+    defer { fixture.cleanUp() }
+    let folder = fixture.home.appendingPathComponent("Library/Logs/MacPulse")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let logURL = folder.appendingPathComponent("removals.log")
+    let original = (0..<200).map { "{\"path\":\"/Users/me/Library/Caches/item\($0)\",\"result\":\"succeeded\"}\n" }.joined()
+    try Data(original.utf8).write(to: logURL)
+
+    let directory = open(folder.path, O_RDONLY | O_DIRECTORY)
+    #expect(directory >= 0)
+    defer { close(directory) }
+    let log = openat(directory, "removals.log", O_WRONLY | O_APPEND)
+    #expect(log >= 0)
+    defer { close(log) }
+
+    // 没到上限：什么都不动
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: original.utf8.count + 1)
+    #expect(try String(contentsOf: logURL, encoding: .utf8) == original)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["removals.log"])
+
+    // 到了上限：整份压缩另存，日志清空后接着写
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: original.utf8.count)
+    #expect(try Data(contentsOf: logURL).isEmpty)
+    let archives = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".log.gz") }
+    #expect(archives.count == 1)
+    let archive = try #require(archives.first)
+    #expect(archive.hasPrefix("removals-"))
+    let compressed = try Data(contentsOf: folder.appendingPathComponent(archive))
+    #expect(compressed.count * 5 < original.utf8.count)
+    #expect(gunzip(compressed) == original)
+    var mode = stat()
+    #expect(stat(folder.appendingPathComponent(archive).path, &mode) == 0)
+    #expect(mode.st_mode & 0o777 == 0o600)
+
+    // 再到上限：另起一份存档，不覆盖上一份
+    let more = "{\"path\":\"/tmp/x\"}\n"
+    #expect(write(log, more, more.utf8.count) == more.utf8.count)
+    CleanerImplementation.rotateLogIfNeeded(directory: directory, log: log, limit: 1)
+    let second = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".log.gz") }
+    #expect(second.count == 2)
+    let texts = try second.map { try Data(contentsOf: folder.appendingPathComponent($0)) }.compactMap(gunzip)
+    #expect(Set(texts) == Set([original, more]))
+}
+
+@Test func cleanerArchivesAFullRemovalLogBeforeAppending() async throws {
+    let fixture = try CleaningFixture()
+    defer { fixture.cleanUp() }
+    let folder = fixture.home.appendingPathComponent("Library/Logs/MacPulse")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let logURL = folder.appendingPathComponent("removals.log")
+    let line = "{\"path\":\"/old/entry\",\"result\":\"succeeded\"}\n"
+    let old = String(repeating: line, count: CleanerImplementation.logRotationBytes / line.utf8.count + 1)
+    try Data(old.utf8).write(to: logURL)
+    let file = try fixture.file("Library/Caches/fixture")
+
+    let result = await Cleaner.remove([file], mode: .deletePermanently, home: fixture.home)
+    #expect(result.removed == [file])
+    let rows = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n")
+    #expect(rows.count == 1)
+    #expect(rows.first?.contains("fixture") == true)
+    let archives = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".log.gz") }
+    #expect(archives.count == 1)
+    let archived = try archives.first.map { try Data(contentsOf: folder.appendingPathComponent($0)) }
+    #expect(archived.flatMap(gunzip) == old)
+}
+
+private func gunzip(_ data: Data) -> String? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
+    process.arguments = ["-c"]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    guard (try? process.run()) != nil else { return nil }
+    input.fileHandleForWriting.write(data)
+    try? input.fileHandleForWriting.close()
+    let result = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { return nil }
+    return String(data: result, encoding: .utf8)
+}
+
 private struct CleaningFixture {
     let root: URL
     let home: URL

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import zlib
 
 enum CleanerImplementation {
     private static let removalLock = NSLock()
@@ -189,6 +190,9 @@ enum CleanerImplementation {
         var metadata = stat()
         guard fstat(log, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG, metadata.st_nlink == 1
         else { return }
+        // 几个 MacPulse 同时清理时排队写；关掉文件时自动放开
+        _ = flock(log, LOCK_EX)
+        rotateLogIfNeeded(directory: directory, log: log, limit: logRotationBytes)
 
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let modeName = mode == .moveToTrash ? "moveToTrash" : "deletePermanently"
@@ -205,5 +209,81 @@ enum CleanerImplementation {
             }
         }
         try? handle.write(contentsOf: data)
+    }
+
+    /// 删除记录超过 1 MiB 就整份压缩存成 removals-<时间>.log.gz（同一目录），再从空文件接着记。
+    /// 一行都不丢：旧记录只是换成压缩包（JSON 行压缩后约小 9 倍），哪一步失败都保持原样继续追加。
+    static let logRotationBytes = 1 << 20
+
+    /// 调用方已经锁住 log（flock）。directory、log 是已核对过的目录和日志文件描述符。
+    static func rotateLogIfNeeded(directory: Int32, log: Int32, limit: Int) {
+        var before = stat()
+        guard fstat(log, &before) == 0, before.st_size >= limit else { return }
+        // 用目录描述符重新只读打开，并确认还是同一个文件
+        let reader = openat(directory, "removals.log", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard reader >= 0 else { return }
+        defer { close(reader) }
+        var opened = stat()
+        guard fstat(reader, &opened) == 0, opened.st_dev == before.st_dev, opened.st_ino == before.st_ino else { return }
+        var contents = [UInt8](repeating: 0, count: Int(before.st_size))
+        var offset = 0
+        while offset < contents.count {
+            let count = contents.withUnsafeMutableBytes { pread(reader, $0.baseAddress! + offset, $0.count - offset, off_t(offset)) }
+            guard count > 0 else { return }
+            offset += count
+        }
+        guard let archive = gzip(contents) else { return }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        for attempt in 0..<100 {
+            let name = attempt == 0 ? "removals-\(stamp).log.gz" : "removals-\(stamp)-\(attempt).log.gz"
+            let output = openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            if output < 0 {
+                if errno == EEXIST { continue }
+                return
+            }
+            var written = 0
+            while written < archive.count {
+                let count = archive.withUnsafeBytes { write(output, $0.baseAddress! + written, $0.count - written) }
+                guard count > 0 else { break }
+                written += count
+            }
+            let saved = written == archive.count && fsync(output) == 0
+            close(output)
+            // 存档没写完整，或者读完之后又有人写进了日志：删掉这份存档，日志原样保留
+            var after = stat()
+            guard saved, fstat(log, &after) == 0, after.st_size == before.st_size else {
+                unlinkat(directory, name, 0)
+                return
+            }
+            _ = ftruncate(log, 0)
+            return
+        }
+    }
+
+    /// gzip 格式（访达双击即可解开，也可以用 zcat 看）。
+    static func gzip(_ input: [UInt8]) -> [UInt8]? {
+        var stream = z_stream()
+        // windowBits 15 + 16：写 gzip 头和校验
+        guard deflateInit2_(&stream, 9, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY,
+                            ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+        var output = [UInt8](repeating: 0, count: Int(deflateBound(&stream, uLong(input.count))) + 32)
+        var input = input
+        let result = input.withUnsafeMutableBufferPointer { source in
+            output.withUnsafeMutableBufferPointer { target in
+                stream.next_in = source.baseAddress
+                stream.avail_in = uInt(source.count)
+                stream.next_out = target.baseAddress
+                stream.avail_out = uInt(target.count)
+                return deflate(&stream, Z_FINISH)
+            }
+        }
+        guard result == Z_STREAM_END else { return nil }
+        return Array(output.prefix(Int(stream.total_out)))
     }
 }

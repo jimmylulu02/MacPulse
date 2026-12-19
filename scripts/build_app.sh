@@ -75,10 +75,12 @@ fi
 # 「测速时退出」自检只能出现在调试版里（含有或没能检查都会停下）
 bash scripts/check_no_drill.sh "$BIN"
 
+# 图标已经提交在仓库里；没有时才现画（直接写 Resources/AppIcon.icns，不留中间文件）
 if [ ! -f Resources/AppIcon.icns ]; then
   swift scripts/make_icon.swift "$PWD" >/dev/null
-  iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns
 fi
+# 旧版本画图标时会在 build/ 里留下约 1 MB 的 AppIcon.iconset，用不到了
+rm -rf build/AppIcon.iconset
 
 ICON="$ROOT/Resources/AppIcon.icns"
 # 编译要一分钟左右：先进入 build 的真实目录、核对它就是仓库里的 build，之后只用相对路径，
