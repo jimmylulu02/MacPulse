@@ -329,7 +329,8 @@ final class UninstallerModel {
         if let id = selectedID {
             let snapshot = CarrySnapshot(
                 appID: id, previousApp: oldApps.first { $0.id == id },
-                ids: Set(leftovers.map(\.id)), selection: leftoverSelection, hadLeftovers: !loadingLeftovers)
+                ids: Set(leftovers.map(\.id)), selection: leftoverSelection, hadLeftovers: !loadingLeftovers,
+                identities: leftoverIdentities)
             let generation = leftoverGeneration + 1   // select() 一开始就会把代数加一
             await select(id)
             applyCarry(snapshot, selectGeneration: generation)
@@ -356,6 +357,10 @@ final class UninstallerModel {
     struct PendingUninstall {
         let app: InstalledApp
         let leftoverURLs: [URL]
+        /// 这些残留在扫描时记下的文件身份：删除前逐项核对，没有记录或变了的不删。
+        var leftoverIdentities: [String: FileIdentity] = [:]
+        /// 点「卸载」时已经显示了「另一副本可能也在用这些数据」的提醒：用户是看着提醒自己勾的，照勾的删（和以前一样）。
+        var sharedWarningAcknowledged = false
     }
     var pending: PendingUninstall?
     var uninstalling = false
@@ -364,6 +369,8 @@ final class UninstallerModel {
     /// 还装着另一份同 bundle id 的拷贝：资源库里的数据是两份共用的，一项都不默认勾。
     var sharedIdentifierWarning = false
     private var appIdentities: [String: FileIdentity] = [:]
+    /// 每项残留在扫描（选中应用）时的文件身份，按路径。删除前核对；跟着界面状态存、恢复。
+    @ObservationIgnored var leftoverIdentities: [String: FileIdentity] = [:]
     private(set) var leftoverGeneration = 0
 
     /// 重新读取前，当前选中应用和它的勾选状态。
@@ -373,6 +380,8 @@ final class UninstallerModel {
         let ids: Set<String>
         let selection: Set<String>
         let hadLeftovers: Bool
+        /// 那时每项残留的文件身份：同一路径上的东西换过了（或没有记录）的不照搬勾选。
+        var identities: [String: FileIdentity] = [:]
     }
 
     /// 把重新读取前的勾选带到新结果上。只在这些都成立时才带：
@@ -382,8 +391,11 @@ final class UninstallerModel {
         guard s.hadLeftovers, selectedID == s.appID, leftoverGeneration == selectGeneration, !loadingLeftovers,
               let oldID = s.previousApp?.bundleIdentifier, let newID = selectedApp?.bundleIdentifier, oldID == newID
         else { return }
+        // 按路径带勾选之前先核对身份：这个路径上现在已经不是当时那个文件 / 目录了（或当时没记下身份），
+        // 不照搬之前的勾选，也不按新项目默认勾上（宁可让用户重新勾）
+        let changed = Set(s.ids.filter { id in s.identities[id] == nil || s.identities[id] != leftoverIdentities[id] })
         leftoverSelection = Self.carriedSelection(
-            previousIDs: s.ids, previousSelection: s.selection,
+            previousIDs: s.ids, previousSelection: s.selection.subtracting(changed),
             newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
     }
 
@@ -391,6 +403,7 @@ final class UninstallerModel {
         selectedID = id
         leftovers = []
         leftoverSelection = []
+        leftoverIdentities = [:]
         quitFailedAppName = nil
         sharedIdentifierWarning = false
         leftoverGeneration += 1
@@ -398,13 +411,17 @@ final class UninstallerModel {
         guard let app = selectedApp else { loadingLeftovers = false; return }
         loadingLeftovers = true
         let inventory = self.inventory
-        // 同 id 的其他拷贝不只看列表，也现查一遍：列表可能是很久以前读的，或者是界面重新打开时恢复的
-        let (found, copies) = await Task.detached(priority: .userInitiated) {
-            (await inventory.leftovers(for: app), await inventory.otherCopies(of: app))
+        // 同 id 的其他拷贝、别的应用的 id 都不只看列表，也现查一遍：列表可能是很久以前读的，或者是界面重新打开时恢复的。
+        // 每项残留的文件身份在这时记下，删除前核对
+        let (found, copies, installed, identities) = await Task.detached(priority: .userInitiated) {
+            let found = await inventory.leftovers(for: app)
+            return (found, await inventory.otherCopies(of: app), await inventory.installedIdentifiers(),
+                    FileIdentity.snapshot(found.map(\.url)))
         }.value
         guard mine == leftoverGeneration, selectedID == app.id else { return }
-        let others = apps.compactMap(\.bundleIdentifier).filter { $0 != app.bundleIdentifier }
-        leftovers = found.filter { !Self.belongsToAnotherApp($0, target: app, otherIdentifiers: others) }
+        let others = Set(apps.compactMap(\.bundleIdentifier) + installed.map(\.identifier)).filter { $0 != app.bundleIdentifier }
+        leftovers = found.filter { !Self.belongsToAnotherApp($0, target: app, otherIdentifiers: Array(others)) }
+        leftoverIdentities = identities.filter { path in leftovers.contains { $0.url.path == path.key } }
         let duplicate = hasDuplicateIdentifier(app) || !copies.isEmpty
         sharedIdentifierWarning = duplicate
         leftoverSelection = duplicate ? [] : Set(leftovers.filter { Self.isExclusive($0, to: app) }.map(\.id))
@@ -425,7 +442,7 @@ final class UninstallerModel {
 
     /// 按所在目录去掉该目录特有的扩展名：Preferences 的 .plist、Saved Application State 的 .savedState、
     /// Cookies / HTTPStorages 的 .binarycookies、LaunchAgents 的 .plist。其他目录保持原名。
-    private static func baseName(_ url: URL) -> String {
+    nonisolated private static func baseName(_ url: URL) -> String {
         let name = url.lastPathComponent
         let parent = url.deletingLastPathComponent().lastPathComponent
         let ext: String?
@@ -440,7 +457,7 @@ final class UninstallerModel {
     }
 
     /// 名字其实属于另一个已安装应用（例如卸载 com.google.Chrome 时的 com.google.Chrome.canary）。
-    static func belongsToAnotherApp(_ item: AppLeftover, target: InstalledApp, otherIdentifiers: [String]) -> Bool {
+    nonisolated static func belongsToAnotherApp(_ item: AppLeftover, target: InstalledApp, otherIdentifiers: [String]) -> Bool {
         guard let id = target.bundleIdentifier else { return false }
         let base = baseName(item.url)
         let raw = item.url.lastPathComponent
@@ -489,7 +506,9 @@ final class UninstallerModel {
             return nil
         }
         let urls = leftovers.filter { leftoverSelection.contains($0.id) }.map(\.url)
-        let p = PendingUninstall(app: app, leftoverURLs: urls)
+        let p = PendingUninstall(app: app, leftoverURLs: urls,
+                                 leftoverIdentities: leftoverIdentities.filter { path in urls.contains { $0.path == path.key } },
+                                 sharedWarningAcknowledged: sharedIdentifierWarning)
         pending = p
         return p
     }
@@ -537,8 +556,9 @@ final class UninstallerModel {
             return
         }
         // 选中之后（或恢复了很久以前的列表后）又装上了同 id 的另一份拷贝：资源库里的数据是两份共用的。
-        // 现查一遍，有的话清空勾选、显示提醒，这次不执行（和 prepareUninstall 一样）
-        if !job.leftoverURLs.isEmpty {
+        // 现查一遍，有的话清空勾选、显示提醒，这次不执行（和 prepareUninstall 一样）。
+        // 点「卸载」时提醒已经显示着：用户是看着提醒自己勾的，照勾的删（和以前一样），删之前照样逐项核对
+        if !job.leftoverURLs.isEmpty, !job.sharedWarningAcknowledged {
             let inventory = self.inventory
             let app = job.app
             let copies = await Task.detached(priority: .userInitiated) { await inventory.otherCopies(of: app) }.value
@@ -554,19 +574,63 @@ final class UninstallerModel {
                 return
             }
         }
+        var quitByUs = false
         if !runningInstances(of: job.app).isEmpty {
             guard await quit(job.app) else {
                 quitFailedAppName = job.app.name
                 return
             }
+            quitByUs = true
         }
-        await uninstall(job)
+        await uninstall(job, appWasQuit: quitByUs)
+    }
+
+    /// 残留删除前的最后核对（在后台、紧挨着删除之前）。返回要删的、它们现在的身份（删除时每一项再核对一次），和不删的原因。
+    /// - 现在装着的另一个应用的 id 对得上这项的名字（例如卸载 com.x.app 时的 com.x.app.helper 是另一个应用的）：不删。
+    /// - 现在还装着同 id 的另一份拷贝、点「卸载」时又没显示过提醒：一项都不删。
+    /// - 扫描时没记下身份、文件已经不在了、换成了别的东西：不删。只有一种例外：这个应用是刚才由 MacPulse 请它退出的，
+    ///   它退出时会改写自己的偏好设置之类的普通文件（大小、修改时间，原子写入时连 inode 都会变）；
+    ///   同一个卷上、还是普通文件的，按退出后的样子删（目录、类型变了的照样不删）。
+    nonisolated static func leftoverRemovalPlan(_ urls: [URL], scanned: [String: FileIdentity], app: InstalledApp, appPath: String,
+                                                installed: [InstalledIdentifier], sharedWarningAcknowledged: Bool, appWasQuit: Bool,
+                                                identityOf: (URL) -> FileIdentity? = FileIdentity.of)
+        -> (keep: [URL], expected: [String: FileIdentity], refused: [RemovalFailure]) {
+        let others = installed.map(\.identifier).filter { $0 != app.bundleIdentifier }
+        let copies = app.bundleIdentifier.map { id in installed.filter { $0.identifier == id && $0.resolvedPath != appPath } } ?? []
+        var keep: [URL] = []
+        var expected: [String: FileIdentity] = [:]
+        var refused: [RemovalFailure] = []
+        for url in urls {
+            if belongsToAnotherApp(AppLeftover(url: url, kind: "", size: 0), target: app, otherIdentifiers: others) {
+                refused.append(RemovalFailure(url: url, reason: L("属于另一个已安装的应用，未删除", "Belongs to another installed app. Not removed.")))
+                continue
+            }
+            if !copies.isEmpty && !sharedWarningAcknowledged {
+                refused.append(RemovalFailure(url: url, reason: L("还装着同 ID 的另一份拷贝，未删除", "Another copy with the same ID is installed. Not removed.")))
+                continue
+            }
+            let now = identityOf(url)
+            guard let now else {
+                refused.append(RemovalFailure(url: url, reason: L("文件已不存在", "File not found")))
+                continue
+            }
+            let regular = UInt16(S_IFREG)
+            let rewrittenByQuit = appWasQuit && scanned[url.path].map { $0.type == regular && now.type == regular && $0.device == now.device } == true
+            guard let then = scanned[url.path], then == now || rewrittenByQuit else {
+                refused.append(RemovalFailure(url: url, reason: L("文件在扫描后已更改，请重新扫描", "The file changed after the scan. Scan again.")))
+                continue
+            }
+            keep.append(url)
+            expected[url.path] = now
+        }
+        return (keep, expected, refused)
     }
 
     /// 先把应用本体移到废纸篓；本体成功了才处理残留，免得应用还在、设置却没了。
-    private func uninstall(_ job: PendingUninstall) async {
+    private func uninstall(_ job: PendingUninstall, appWasQuit: Bool) async {
         let app = job.app
         let appURL = app.url
+        let appPath = AgentLink.realPath(appURL.path) ?? appURL.standardizedFileURL.path
         // 等待退出期间也可能被换掉，删除前再核对一次
         guard await stillSameBundle(app) else {
             withReadingMotion { lastRemoval = RemovalResult(removed: [], freedBytes: 0, failures: [RemovalFailure(
@@ -578,9 +642,17 @@ final class UninstallerModel {
         var result = first
         let appRemoved = first.removed.contains { $0.path == appURL.path }
         if appRemoved, !job.leftoverURLs.isEmpty {
+            // 删残留之前现查装着的应用、逐项核对身份（见 leftoverRemovalPlan），删的时候每一项紧挨着再核对一次
             let urls = job.leftoverURLs
-            let second = await Task.detached(priority: .userInitiated) { await Cleaner.remove(urls, mode: .moveToTrash) }.value
-            result = merge(first, second)
+            let inventory = self.inventory
+            let scanned = job.leftoverIdentities
+            let acknowledged = job.sharedWarningAcknowledged
+            let plan = await Task.detached(priority: .userInitiated) {
+                Self.leftoverRemovalPlan(urls, scanned: scanned, app: app, appPath: appPath, installed: await inventory.installedIdentifiers(),
+                                         sharedWarningAcknowledged: acknowledged, appWasQuit: appWasQuit)
+            }.value
+            let second = await FileIdentity.verifiedRemove(plan.keep, expected: plan.expected, mode: .moveToTrash)
+            result = merge(first, second.adding(failures: plan.refused))
         }
         // 卸载完成：应用从列表里滑走，完成提示淡入（只这一刻带动画）
         withReadingMotion {
@@ -829,6 +901,7 @@ extension UninstallerModel {
                                     search: search, sort: sort.rawValue, selectedID: selectedID,
                                     leftovers: leftovers.map(SessionSnapshot.LeftoverEntry.init),
                                     leftoverSelection: Array(leftoverSelection), sharedWarning: sharedIdentifierWarning,
+                                    leftoverIdentities: SessionSnapshot.Identity.list(leftoverIdentities),
                                     lastRemoval: lastRemoval.map(SessionSnapshot.Removal.init),
                                     lastRemovedAppName: lastRemovedAppName, quitFailedAppName: quitFailedAppName)
     }
@@ -842,11 +915,12 @@ extension UninstallerModel {
         sort = AppSort(rawValue: s.sort) ?? .name
         lastRemoval = s.lastRemoval?.result
         lastRemovedAppName = s.lastRemovedAppName
-        // 选中应用的残留不照搬存下来的清单（残留删除前不逐项核对身份，清单可能已过时）：
-        // 和「重新读取」一样重新找一遍，用户之前的勾选按同样的规则带过来
+        // 选中应用的残留不照搬存下来的清单（清单可能已过时）：和「重新读取」一样重新找一遍、重新记身份，
+        // 用户之前的勾选按同样的规则带过来，只带给身份和存下时一样的项目（同一路径上换了东西的不勾）
         if let id = s.selectedID, let app = apps.first(where: { $0.id == id }) {
             let carry = CarrySnapshot(appID: id, previousApp: app, ids: Set(s.leftovers.map(\.leftover.id)),
-                                      selection: Set(s.leftoverSelection), hadLeftovers: true)
+                                      selection: Set(s.leftoverSelection), hadLeftovers: true,
+                                      identities: SessionSnapshot.Identity.map(s.leftoverIdentities))
             let failedName = s.quitFailedAppName
             selectedID = id
             loadingLeftovers = true

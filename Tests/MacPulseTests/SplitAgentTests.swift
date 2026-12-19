@@ -107,22 +107,25 @@ private func check(_ name: String, _ info: [AnyHashable: Any]?, expectedPID: pid
 
 @Test func handoffFromTheAgentIsParsed() {
     let session = Data(repeating: 0x5a, count: 32)
-    var data = Data("MPS2".utf8)
-    data.append(key)
-    data.append(session)
     let points: [HistoryCodec.Point] = [(1000, 0.5, 0.3, 0.2, 0.6, 10, 20, 30, 40, nil), (1005, 0.1, 0.05, 0.05, 0.6, 0, 0, 0, 0, 0.25)]
-    data.append(HistoryCodec.encodePoints(points))
+    let data = AgentLink.handoffData(key: key, sessionKey: session, stamp: .init(pid: 4321, generation: 7), history: points)
+    #expect(data.prefix(4) == Data("MPS3".utf8))
     let h = AgentLink.parseHandoff(data)
     #expect(h?.key == key)
     #expect(h?.sessionKey == session)
+    #expect(h?.stamp == AgentLink.Stamp(pid: 4321, generation: 7))
+    // 没有完成过交接：戳是 0，界面不读 session.state
+    #expect(AgentLink.parseHandoff(AgentLink.handoffData(key: key, sessionKey: session, stamp: nil, history: []))?.stamp == nil)
     #expect(h?.history.count == 2)
     #expect(h?.history.first?.gpu == nil && h?.history.last?.gpu == 0.25)
     // 不是 agent 的格式：没有密钥（界面照常运行，只是不保存状态、不退出）
     #expect(AgentLink.parseHandoff(Data("hello".utf8)) == nil)
     #expect(AgentLink.parseHandoff(Data()) == nil)
-    // 旧格式（只有一把密钥）不认
+    // 旧格式（只有一把密钥 / 没有戳）不认
     var old = Data("MPS1".utf8); old.append(key); old.append(HistoryCodec.encodePoints(points))
     #expect(AgentLink.parseHandoff(old) == nil)
+    var old2 = Data("MPS2".utf8); old2.append(key); old2.append(session); old2.append(HistoryCodec.encodePoints(points))
+    #expect(AgentLink.parseHandoff(old2) == nil)
 }
 
 // MARK: 历史读数
@@ -140,8 +143,11 @@ private func check(_ name: String, _ info: [AnyHashable: Any]?, expectedPID: pid
     let points: [HistoryCodec.Point] = (0..<200).map { i in
         (Double(i), 0.1, 0.05, 0.05, 0.5, 1, 2, 3, 4, i % 2 == 0 ? nil : 0.3)
     }
-    let file = HistoryCodec.signedFile(points, key: key)
-    let back = try? #require(HistoryCodec.readSignedFile(file, key: key))
+    let stamp = AgentLink.Stamp(pid: 4321, generation: 3)
+    let file = HistoryCodec.signedFile(points, stamp: stamp, key: key)
+    let read = try? #require(HistoryCodec.readSignedFile(file, key: key))
+    #expect(read?.stamp == stamp)
+    let back = read?.points
     #expect(back?.count == HistoryCodec.limit)
     #expect(back?.first?.date == 50)       // 只留最近 150 个
     #expect(back?.last?.gpu == 0.3)
@@ -149,7 +155,7 @@ private func check(_ name: String, _ info: [AnyHashable: Any]?, expectedPID: pid
     #expect(HistoryCodec.readSignedFile(bad, key: key) == nil)
     #expect(HistoryCodec.readSignedFile(file, key: Data(repeating: 9, count: 32)) == nil)
     // 非有限数不收
-    let nan = HistoryCodec.signedFile([(Double.nan, 0, 0, 0, 0, 0, 0, 0, 0, nil)], key: key)
+    let nan = HistoryCodec.signedFile([(Double.nan, 0, 0, 0, 0, 0, 0, 0, 0, nil)], stamp: stamp, key: key)
     #expect(HistoryCodec.readSignedFile(nan, key: key) == nil)
 }
 
@@ -434,13 +440,11 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
     }
 }
 
-/// 磁盘快满时 agent 照以前的节奏（每次采样）精确判断，不会比以前晚发现。
+/// 磁盘快满时 agent 和以前的 AppModel 一样每次采样都精确判断（第七轮起不再用估算），不会比以前晚发现。
 @Test func lowDiskCheckKeepsTheOldCadenceNearTheThreshold() throws {
     let agent = try source("Agent/MacPulseAgent.m")
-    let core = try source("Agent/AgentCore.h")
-    #expect(core.contains("sinceExactMs > 60 * 1000") && core.contains("if (fabs(estimate / total - 0.15) < 0.015) return -1;"))
-    #expect(agent.contains("EstimateImportantFree(raw, _exactAvail, _exactRaw, total, since)"))
     #expect(agent.contains("_diskLow = [self diskIsLow];"))
+    #expect(agent.contains("- (BOOL)diskIsLow {\n    return [self exactDiskIsLow];\n}"))
 }
 
 /// 界面进程退出前要等长任务做完：每个会改文件或跑外部命令的模型状态都要算在里面。
@@ -486,7 +490,7 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
     let body = link[start.upperBound...].prefix(700)
     #expect(body.contains("Relaunch.requested"))
     #expect(body.contains("saveState()"))
-    #expect(body.contains("postAndWaitForAck(\"relaunch\")"))
+    #expect(body.contains("postAndWaitForAck(\"relaunch\", stamp.map { [\"gen\": $0.generation] } ?? [:])"))
     #expect(body.contains("!exitingForIdle"))
     #expect(body.contains("postAndWaitForAck(\"quitAll\")"))
     let app = try source("Sources/MacPulse/MacPulseApp.swift")

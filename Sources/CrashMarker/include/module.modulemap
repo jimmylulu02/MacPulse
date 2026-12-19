@@ -1,0 +1,4 @@
+module CrashMarker {
+    header "CrashMarker.h"
+    export *
+}

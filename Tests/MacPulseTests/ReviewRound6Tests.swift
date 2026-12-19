@@ -39,22 +39,6 @@ static void parseKey(const char *hex, unsigned char *out) {
 
 int main(int argc, char **argv) {
     const char *mode = argv[1];
-    if (strcmp(mode, "estimate") == 0) {
-        // 磁盘 1000，上次精确查询：重要用途可用 130（13%，其中 80 是可清除空间），statfs 50
-        printf("%.1f\n", EstimateImportantFree(50, 130, 50, 1000, 1000));     // 没变：13%（离 15% 1.5 个百分点以上，不用精确查）
-        printf("%.1f\n", EstimateImportantFree(130, 130, 50, 1000, 1000));    // 可清除空间被清掉了：statfs 变成 130，要精确查（不能算成 210）
-        printf("%.1f\n", EstimateImportantFree(45, 130, 50, 1000, 1000));     // 写了 5（0.5% 以内）：125
-        printf("%.1f\n", EstimateImportantFree(54, 130, 50, 1000, 1000));     // 多了 4（0.5% 以内）：134
-        printf("%.1f\n", EstimateImportantFree(56, 130, 50, 1000, 1000));     // 多了 6（超过 0.5%，分不清是删了文件还是清掉了可清除空间）：精确查
-        printf("%.1f\n", EstimateImportantFree(70, 140, 50, 1000, 1000));     // 多了 20：精确查
-        printf("%.1f\n", EstimateImportantFree(48, 140, 50, 1000, 1000));     // 138，离 15% 不到 1.5 个百分点：精确查
-        printf("%.1f\n", EstimateImportantFree(30, 130, 50, 1000, 1000));     // 写了 20（超过 0.5%）：精确查
-        printf("%.1f\n", EstimateImportantFree(50, 130, 50, 1000, 61000));    // 上次精确查询超过 60 秒：精确查
-        printf("%.1f\n", EstimateImportantFree(50, 130, 50, 1000, -1));       // 要求重新查（界面刚退出、刚启动）
-        printf("%.1f\n", EstimateImportantFree(50, -1, -1, 1000, 1000));      // 上次没查到
-        printf("%.1f\n", EstimateImportantFree(500, 600, 500, 1000, 1000));   // 60%，没变
-        return 0;
-    }
     if (strcmp(mode, "fifo") == 0) {
         int dir = open(argv[2], O_RDONLY | O_DIRECTORY);
         alarm(5);   // 卡住的话 5 秒后被 SIGALRM 结束，测试看得出来
@@ -119,15 +103,14 @@ private func runHarness(_ args: [String], killAfterReady: Bool = false) throws -
     return (p.terminationStatus, p.terminationReason, text, p.processIdentifier)
 }
 
-/// 磁盘估算：系统清掉可清除空间后不能把同一块空间算两次（13% 可用、8% 可清除，清掉后不能算成 21%）。
-@Test func diskEstimateDoesNotCountPurgedSpaceTwice() throws {
-    let lines = try runHarness(["estimate"]).output.split(separator: "\n").map(String.init)
-    #expect(lines == ["130.0", "-1.0", "125.0", "134.0", "-1.0", "-1.0", "-1.0", "-1.0", "-1.0", "-1.0", "-1.0", "600.0"])
-    // 旧的算法（statfs + 上次的可清除空间）不留了
+/// 磁盘告警和以前的 AppModel 一样每次采样都精确查询（第七轮：估算会在清掉可清除空间和写入互相抵消时漏报）。
+@Test func agentQueriesImportantUsageCapacityEverySample() throws {
     let agent = try source("Agent/MacPulseAgent.m")
-    #expect(!agent.contains("_purgeable"))
-    // 刚启动、界面刚退出时要求重新精确查询
-    #expect(agent.contains("_lastExactDisk = -1;   // 刚可能清理过空间"))
+    let low = try body(of: "- (BOOL)diskIsLow {", in: agent, length: 80)
+    #expect(low.contains("return [self exactDiskIsLow];"))
+    #expect(try body(of: "- (BOOL)exactDiskIsLow {", in: agent, length: 400).contains("NSURLVolumeAvailableCapacityForImportantUsageKey"))
+    #expect(!agent.contains("_purgeable") && !agent.contains("EstimateImportantFree"))
+    #expect(!(try source("Agent/AgentCore.h")).contains("EstimateImportantFree"))
 }
 
 /// history.bin、session.state 被换成 FIFO 时，不能卡在 open 上（没有写端的 FIFO，阻塞的 open 会一直等）。
@@ -141,7 +124,9 @@ private func runHarness(_ args: [String], killAfterReady: Bool = false) throws -
     #expect(run.output.contains("toolarge -1"))
     #expect(run.output.contains("link -1"))
     let agent = try source("Agent/MacPulseAgent.m")
-    #expect(try body(of: "- (void)takeHistoryBack {", in: agent, length: 400).contains(#"OpenOwnedRegularFileAt(dir, "history.bin", 64 * 1024)"#))
+    #expect(try body(of: "- (BOOL)takeHistoryBackFrom:(pid_t)expectedPid generation:(uint64_t)expectedGen {", in: agent, length: 400)
+        .contains(#"OpenOwnedRegularFileAt(dir, "history.bin", 64 * 1024)"#))
+    #expect(try body(of: "- (BOOL)takeUICrashMarker:(pid_t)pid {", in: agent, length: 400).contains(#"OpenOwnedRegularFileAt(dir, "ui.crash", 64)"#))
 }
 
 /// 崩溃时留下签过名的标记（格式和界面核对的一样）；被 kill -9（活动监视器的「强制退出」）、正常退出时没有。
@@ -215,7 +200,10 @@ private func runHarness(_ args: [String], killAfterReady: Bool = false) throws -
     let core = try source("Agent/AgentCore.h")
     #expect(core.contains("SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS"))
     #expect(core.contains("sa.sa_flags = SA_ONSTACK;"))
-    #expect(core.contains(#"openat(gCrashDir, "agent.crash", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600)"#))
+    // 不直接打开标记文件（第七轮：O_TRUNC 会改写硬链接到的文件，FIFO 会卡住）：独占地新建临时文件再改名盖上去
+    #expect(core.contains("O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600"))
+    #expect(core.contains("renameat(gCrashDir, gCrashTemp, gCrashDir, gCrashName)"))
+    #expect(!core.contains("O_TRUNC"))
 }
 
 // MARK: - 界面这边读 session.state、标记：FIFO 不卡、目录是符号链接时不读不删
@@ -228,7 +216,7 @@ private func runHarness(_ args: [String], killAfterReady: Bool = false) throws -
     let done = DispatchSemaphore(value: 0)
     let key = AgentLink.randomKey()
     Thread.detachNewThread {
-        _ = SessionStore.load(key: key, directory: dir)
+        _ = SessionStore.load(key: key, stamp: .init(pid: 0, generation: 0), directory: dir)
         _ = AgentLink.agentQuitOnPurpose(pid: 4321, key: key, directory: dir)
         done.signal()
     }
@@ -258,12 +246,12 @@ private func runHarness(_ args: [String], killAfterReady: Bool = false) throws -
     let link = base.appendingPathComponent("link")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
     // 缓存目录本身被换成了符号链接：不读、不删
-    #expect(SessionStore.load(key: key, directory: link) == nil)
+    #expect(SessionStore.load(key: key, stamp: .init(pid: 0, generation: 0), directory: link) == nil)
     #expect(!AgentLink.agentQuitOnPurpose(pid: 4321, key: key, directory: link))
     #expect(FileManager.default.fileExists(atPath: real.appendingPathComponent(SessionStore.fileName).path))
     #expect(FileManager.default.fileExists(atPath: real.appendingPathComponent(AgentLink.quitMarkerName).path))
     // 真正的目录：照常读出、删掉
-    #expect(SessionStore.load(key: key, directory: real)?.selection == "junk")
+    #expect(SessionStore.load(key: key, stamp: .init(pid: 0, generation: 0), directory: real)?.selection == "junk")
     #expect(AgentLink.agentQuitOnPurpose(pid: 4321, key: key, directory: real))
     #expect(try FileManager.default.contentsOfDirectory(atPath: real.path).isEmpty)
 }
@@ -385,8 +373,8 @@ private actor Calls {
     for name in ["toggle", "showMain", "showSettings", "activate", "run"] {
         #expect(AgentBridge.commandNames.contains(name), "\(name)")
     }
-    let save = try body(of: "func saveState() -> Bool {", in: link, length: 500)
-    #expect(save.contains("let historyOK = SessionStore.writeAtomically(") && save.contains("return ok && historyOK"))
+    let save = try body(of: "func saveState() -> AgentLink.Stamp? {", in: link, length: 900)
+    #expect(save.contains("let historyOK = ok && SessionStore.writeAtomically(") && save.contains("guard historyOK else {"))
 }
 
 // MARK: - 建议：agent 的菜单也有扫描、切换页面、帮助

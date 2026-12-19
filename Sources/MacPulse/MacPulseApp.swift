@@ -10,6 +10,8 @@ enum MacPulseMain {
         if AgentLink.isSplit {
             // 先读 agent 从管道交来的密钥和历史读数，再开始启动
             AgentLink.readHandoff()
+            // 崩溃时留下签过名的 ui.crash：agent 看到它才当作崩溃（自己留着），没有它就当作被强制退出（一起退出）
+            AgentLink.installUICrashMarker()
             AppModel.primeSampler(AppModel.shared.monitor)
             MacPulseWindowsApp.main()
         } else {

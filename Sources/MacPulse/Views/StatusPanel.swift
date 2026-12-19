@@ -214,7 +214,8 @@ final class StatusPanelController: NSObject {
         window.makeKeyAndOrderFront(nil)
         panel = window
         ensureKey(window, attempt: 0)
-        AppModel.shared.panelVisible = true
+        // 和面板里的探针报告看得见时走同一条路：马上叫醒采样循环、立即采样一次（不用等下一个周期）
+        AppModel.shared.setPanelVisible(true)
         AgentBridge.shared.post("panel", ["open": true])
         AgentLink.timing("panel visible (key: \(window.isKeyWindow), active: \(NSApp.isActive))")
         // 画出第一帧的时刻（下一轮 run loop，CoreAnimation 已提交）
@@ -279,7 +280,7 @@ final class StatusPanelController: NSObject {
         window.orderOut(nil)
         // 拿掉内容：面板里的视图收到 onDisappear（回到状态页、放慢采样），和 MenuBarExtra 一样每次打开都是新的
         window.contentView = nil
-        AppModel.shared.panelVisible = false
+        AppModel.shared.setPanelVisible(false)
         AppModel.shared.panelPage = .status
         AgentBridge.shared.post("panel", ["open": false])
     }

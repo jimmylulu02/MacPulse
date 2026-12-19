@@ -1,5 +1,6 @@
 import AppKit
 import CommonCrypto
+import CrashMarker
 import Darwin
 import Observation
 import SwiftUI
@@ -89,16 +90,26 @@ enum AgentLink {
         return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.macpulse.app", isDirectory: true)
     }
 
+    /// 界面闲着退出（或换语言重新打开）时存下的 session.state、history.bin 是哪一次存的：存的界面进程号 + 这个进程里第几次存。
+    /// 两个文件带同一个戳，界面在 exiting / relaunch 消息里把它报给 agent（文件都写好了才发，等于「交接完成」）。
+    /// agent 只收戳对得上的 history.bin，并把戳交给下一个界面：界面只读戳对得上的 session.state。
+    /// 闲着退出被取消后留下的、交接没完成的（界面在发消息前就没了）旧文件都不会被当成新的读回来。
+    struct Stamp: Equatable, Sendable {
+        var pid: Int32
+        var generation: UInt64
+    }
+
     /// agent 经管道交过来的：存储密钥（签 session.state、history.bin、agent 的退出标记，agent 的整个生命周期不变）、
-    /// 这次界面会话的消息密钥（每次拉起界面都是新的）和它记下的历史读数。只在启动时读一次。
+    /// 这次界面会话的消息密钥（每次拉起界面都是新的）、上一次完成交接的戳（没有时为 nil）和它记下的历史读数。只在启动时读一次。
     struct Handoff: Sendable {
         var key: Data
         var sessionKey: Data
+        var stamp: Stamp?
         var history: [HistoryCodec.Point]
     }
     nonisolated(unsafe) private(set) static var handoff: Handoff?
 
-    /// 在 main() 里、任何别的东西碰标准输入之前调用：读 agent 写进管道的「MPS2 + 存储密钥 + 消息密钥 + 历史读数」。
+    /// 在 main() 里、任何别的东西碰标准输入之前调用：读 agent 写进管道的「MPS3 + 存储密钥 + 消息密钥 + 戳 + 历史读数」。
     static func readHandoff() {
         guard isSplit else { return }
         let data = readAll(fd: STDIN_FILENO, timeoutMs: 1500, limit: 64 * 1024)
@@ -108,12 +119,27 @@ enum AgentLink {
         if null >= 0 { dup2(null, STDIN_FILENO); close(null) }
     }
 
+    /// 「MPS3」+ 存储密钥（32）+ 消息密钥（32）+ 戳（进程号 Int32 + 第几次 UInt64，小端；进程号为 0 表示没有）+ 历史读数。
     static func parseHandoff(_ data: Data) -> Handoff? {
-        guard data.count >= 4 + 64, data.prefix(4) == Data("MPS2".utf8) else { return nil }
-        let key = Data(data[data.startIndex + 4 ..< data.startIndex + 36])
-        let sessionKey = Data(data[data.startIndex + 36 ..< data.startIndex + 68])
-        let history = HistoryCodec.decodePoints(Data(data.dropFirst(68))) ?? []
-        return Handoff(key: key, sessionKey: sessionKey, history: history)
+        guard data.count >= 4 + 64 + 12, data.prefix(4) == Data("MPS3".utf8) else { return nil }
+        let bytes = [UInt8](data)
+        let key = Data(bytes[4 ..< 36])
+        let sessionKey = Data(bytes[36 ..< 68])
+        let pid = bytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 68, as: Int32.self)) }
+        let generation = bytes.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: 72, as: UInt64.self)) }
+        let history = HistoryCodec.decodePoints(Data(bytes[80...])) ?? []
+        return Handoff(key: key, sessionKey: sessionKey, stamp: pid > 0 ? Stamp(pid: pid, generation: generation) : nil, history: history)
+    }
+
+    /// 测试用：按 agent 的格式拼一份。
+    static func handoffData(key: Data, sessionKey: Data, stamp: Stamp?, history: [HistoryCodec.Point]) -> Data {
+        var data = Data("MPS3".utf8)
+        data.append(key)
+        data.append(sessionKey)
+        withUnsafeBytes(of: (stamp?.pid ?? 0).littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: (stamp?.generation ?? 0).littleEndian) { data.append(contentsOf: $0) }
+        data.append(HistoryCodec.encodePoints(history))
+        return data
     }
 
     /// 界面把 agent 重新拉起来时经管道交给它的：「MPA2」+ 存储密钥 + 新的消息密钥。
@@ -139,8 +165,13 @@ enum AgentLink {
     /// 被强制退出（kill -9、活动监视器的「强制退出」）、正常退出时都没有这个标记。
     static let crashMarkerName = "agent.crash"
 
+    /// 界面进程崩溃时留下的标记：「MPCU」+ 进程号 + HMAC，由 Sources/CrashMarker（和 agent 同一段 C 代码）写。
+    /// agent 看到它才当作界面崩溃（自己留着）；界面没留标记就没了（被强制退出）时，agent 当作用户让 MacPulse 退出。
+    static let uiCrashMarkerName = "ui.crash"
+
     static func quitMarker(pid: pid_t, key: Data) -> Data { marker("MPQ1", pid: pid, key: key) }
     static func crashMarker(pid: pid_t, key: Data) -> Data { marker("MPC1", pid: pid, key: key) }
+    static func uiCrashMarker(pid: pid_t, key: Data) -> Data { marker("MPCU", pid: pid, key: key) }
 
     private static func marker(_ magic: String, pid: pid_t, key: Data) -> Data {
         var data = Data(magic.utf8)
@@ -151,6 +182,16 @@ enum AgentLink {
 
     static func isQuitMarker(_ data: Data, pid: pid_t, key: Data) -> Bool { sameBytes(data, quitMarker(pid: pid, key: key)) }
     static func isCrashMarker(_ data: Data, pid: pid_t, key: Data) -> Bool { sameBytes(data, crashMarker(pid: pid, key: key)) }
+    static func isUICrashMarker(_ data: Data, pid: pid_t, key: Data) -> Bool { sameBytes(data, uiCrashMarker(pid: pid, key: key)) }
+
+    /// 界面进程启动时（拆成两个进程、拿到了存储密钥）登记崩溃信号的处理函数：崩溃时留下 ui.crash。
+    /// 缓存目录的描述符一直开着到进程结束（崩溃时不用再找目录）。
+    static func installUICrashMarker() {
+        guard isSplit, let key = handoff?.key, key.count == 32 else { return }
+        let dir = SessionStore.openDirectory(cacheDirectory)
+        guard dir >= 0 else { return }
+        key.withUnsafeBytes { MPUICrashMarkerInstall(dir, $0.bindMemory(to: UInt8.self).baseAddress, Int32(key.count)) }
+    }
 
     private static func sameBytes(_ data: Data, _ want: Data) -> Bool {
         guard data.count == want.count else { return false }
@@ -198,6 +239,10 @@ enum AgentLink {
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
         return realPath(String(cString: buffer))
     }
+
+    /// 现在为这个界面服务的 agent 的进程号（没有 agent 时为 0）。进程列表里不能从 MacPulse 自己结束它
+    /// （和界面自己的进程一样），见 AppModel.isSameProcess、MonitorView。
+    nonisolated(unsafe) static var currentAgentPID: pid_t = launch.agentPID ?? 0
 
     /// 最近一次点击图标的时刻（agent 发来的，毫秒），只给计时日志用。
     nonisolated(unsafe) static var clickT0: Double?
@@ -290,19 +335,26 @@ enum HistoryCodec {
         return out
     }
 
-    /// 界面退出前交还给 agent 的文件：「MPH1」+ 读数 + HMAC。
-    static func signedFile(_ points: [Point], key: Data) -> Data {
-        var data = Data("MPH1".utf8)
+    /// 界面退出前交还给 agent 的文件：「MPH2」+ 戳（进程号 Int32 + 第几次 UInt64，小端）+ 读数 + HMAC。
+    /// 格式和 agent 的 takeHistoryBackFrom:generation: 一样（有测试核对）。
+    static func signedFile(_ points: [Point], stamp: AgentLink.Stamp, key: Data) -> Data {
+        var data = Data("MPH2".utf8)
+        withUnsafeBytes(of: stamp.pid.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: stamp.generation.littleEndian) { data.append(contentsOf: $0) }
         data.append(encodePoints(points))
         data.append(MessageAuth.hmac(key: key, data))
         return data
     }
 
-    static func readSignedFile(_ data: Data, key: Data) -> [Point]? {
-        guard data.count >= 8 + 32, data.prefix(4) == Data("MPH1".utf8) else { return nil }
-        let body = data.prefix(data.count - 32)
-        guard MessageAuth.hmac(key: key, Data(body)) == Data(data.suffix(32)) else { return nil }
-        return decodePoints(Data(body.dropFirst(4)))
+    static func readSignedFile(_ data: Data, key: Data) -> (stamp: AgentLink.Stamp, points: [Point])? {
+        guard data.count >= 16 + 4 + 32, data.prefix(4) == Data("MPH2".utf8) else { return nil }
+        let body = Data(data.prefix(data.count - 32))
+        guard MessageAuth.hmac(key: key, body) == Data(data.suffix(32)) else { return nil }
+        let bytes = [UInt8](body)
+        let pid = bytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: Int32.self)) }
+        let generation = bytes.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: UInt64.self)) }
+        guard let points = decodePoints(Data(bytes[16...])) else { return nil }
+        return (AgentLink.Stamp(pid: pid, generation: generation), points)
     }
 }
 
@@ -324,7 +376,11 @@ final class AgentBridge {
     /// agent 发来了 quit（它自己正在退出）：退出时不用等它回 ack。
     private var agentAskedToQuit = false
     /// 现在为这个界面服务的 agent（agent 被拉回来后会换）。
-    private(set) var agentPID: pid_t? = AgentLink.launch.agentPID
+    private(set) var agentPID: pid_t? = AgentLink.launch.agentPID {
+        didSet { AgentLink.currentAgentPID = agentPID ?? 0 }
+    }
+    /// 这个界面进程第几次存状态（见 AgentLink.Stamp）。
+    private var saveGeneration: UInt64 = 0
     private var agentRelaunches: [Date] = []
     /// 因为闲着而退出（不是用户选了退出）：退出时不叫 agent 一起退。
     private(set) var exitingForIdle = false
@@ -509,8 +565,8 @@ final class AgentBridge {
     /// 退出前发 quitAll / relaunch：等 agent 回 ack（最多 timeout 秒），确认它知道了再退出。
     /// agent 已经不在了就不等。返回是否收到了 ack。
     @discardableResult
-    func postAndWaitForAck(_ name: String, timeout: TimeInterval = 0.5) -> Bool {
-        guard let seq = post(name), let pid = agentPID, kill(pid, 0) == 0 else { return false }
+    func postAndWaitForAck(_ name: String, _ info: [String: Any] = [:], timeout: TimeInterval = 0.5) -> Bool {
+        guard let seq = post(name, info), let pid = agentPID, kill(pid, 0) == 0 else { return false }
         let start = Date()
         let ok = AgentBridge.spin(timeout: timeout) { AgentBridge.shared.ackedSeq >= seq }
         AgentLink.timing("\(name): ack \(ok ? "received" : "missing") after \(Int(Date().timeIntervalSince(start) * 1000)) ms")
@@ -552,7 +608,7 @@ final class AgentBridge {
         post("state", state.mapValues { $0 as Any })
     }
 
-    private func currentState() -> [String: AnyHashable] {
+    func currentState() -> [String: AnyHashable] {
         let prefs = model.prefs
         let metric: Int
         switch prefs.menuBarMetric {
@@ -561,13 +617,15 @@ final class AgentBridge {
         case .memory: metric = 2
         }
         var state: [String: AnyHashable] = [
-            "attention": model.attentionCount,
             "risky": model.riskyLaunchItemsIfKnown,
             "security": model.securityIssueCount,
             "show": prefs.showMenuBarExtra,
             "metric": metric,
             "interval": prefs.refreshInterval,
         ]
+        // 「需要注意」的项数要等第一次完整采样、安全检查都有了结果才报：刚启动时还没算出来，报 0 会让菜单栏图标
+        // 先闪回正常的样子。没报之前 agent 用它自己算的（它一直在采样、启动时查过安全设置）
+        if model.attentionReady { state["attention"] = model.attentionCount }
         // 和菜单栏图标一样只在显示的百分数变了时才变（见 AppModel.menuBarCPU）
         if model.snapshot != nil {
             state["cpu"] = model.menuBarCPU
@@ -614,7 +672,7 @@ final class AgentBridge {
 
     private func exitForIdle() {
         guard !exitingForIdle else { return }
-        guard saveState() else {
+        guard let stamp = saveState() else {
             saveBlockedAt = Date()
             idleSince = nil
             AgentLink.timing("state not saved: staying open")
@@ -628,7 +686,8 @@ final class AgentBridge {
         if active, let pid = agentPID, let agent = NSRunningApplication(processIdentifier: pid) {
             NSApp.yieldActivation(to: agent)
         }
-        post("exiting", ["active": active, "hidden": NSApp.isHidden])
+        // 两个文件都写好了才发：戳（第几次存）就是「交接完成」的标记，agent 只收戳对得上的 history.bin
+        post("exiting", ["active": active, "hidden": NSApp.isHidden, "gen": stamp.generation])
         // 给 agent 一点时间接手程序坞图标和前台，再退出
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             MainActor.assumeIsolated { AgentBridge.shared.finishIdleExit() }
@@ -644,21 +703,33 @@ final class AgentBridge {
             commandDuringIdleExit = false
             exitingForIdle = false
             idleSince = nil
+            // 刚存下的状态和历史读数不再是最新的：删掉（agent 收到 ready 也会作废这次交接，不会再收它们）
+            SessionStore.removeHandoffFiles()
             announce()
             return
         }
         NSApp.terminate(nil)
     }
 
-    /// 保存界面状态和历史读数（闲着退出、换语言重新打开时）。两样都存下才返回 true：
-    /// 历史读数没存下就退出，界面采到的高频读数就丢了，所以和状态一样，存不下就先不退出。
+    /// 保存界面状态和历史读数（闲着退出、换语言重新打开时），两个文件带同一个戳（这个进程号 + 第几次存）。
+    /// 两样都存下才返回戳：历史读数没存下就退出，界面采到的高频读数就丢了，所以和状态一样，存不下就先不退出
+    /// （存了一半的删掉）。
     @discardableResult
-    func saveState() -> Bool {
-        guard let key else { return false }
-        let ok = SessionStore.save(model.sessionSnapshot(), key: key)
-        let history = HistoryCodec.signedFile(model.historyForHandoff(), key: key)
-        let historyOK = SessionStore.writeAtomically(history, name: "history.bin", prefix: ".history-")
-        return ok && historyOK
+    func saveState() -> AgentLink.Stamp? {
+        guard let key else { return nil }
+        saveGeneration += 1
+        let stamp = AgentLink.Stamp(pid: getpid(), generation: saveGeneration)
+        var snapshot = model.sessionSnapshot()
+        snapshot.stampPID = stamp.pid
+        snapshot.stampGeneration = stamp.generation
+        let ok = SessionStore.save(snapshot, key: key)
+        let history = HistoryCodec.signedFile(model.historyForHandoff(), stamp: stamp, key: key)
+        let historyOK = ok && SessionStore.writeAtomically(history, name: "history.bin", prefix: ".history-")
+        guard historyOK else {
+            SessionStore.removeHandoffFiles()
+            return nil
+        }
+        return stamp
     }
 
     /// agent 崩溃了：没人画菜单栏图标，也没人再把界面拉起来。把它重新拉起来，
@@ -734,9 +805,9 @@ final class AgentBridge {
         agentWatch?.cancel()
         lifetimeTimer?.invalidate()
         if Relaunch.requested {
-            // 换语言后重新打开：状态留着，新的界面接着用。等 agent 回 ack 再退出，免得消息比退出晚到被丢掉
-            saveState()
-            postAndWaitForAck("relaunch")
+            // 换语言后重新打开：状态留着，新的界面接着用（戳告诉 agent 交接完成了）。等 agent 回 ack 再退出，免得消息比退出晚到被丢掉
+            let stamp = saveState()
+            postAndWaitForAck("relaunch", stamp.map { ["gen": $0.generation] } ?? [:])
         } else if agentAskedToQuit {
             // agent 让界面退出的（它被 ⌘Q）：照样告诉它，但它已经在等界面退出了，不用等 ack
             post("quitAll")

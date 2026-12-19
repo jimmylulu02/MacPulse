@@ -58,9 +58,9 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
     let launch = try body(of: "- (void)launchUI:(NSArray<NSString *> *)args {", in: agent)
     #expect(launch.contains("arc4random_buf(_skey, KEY_BYTES);"))
     #expect(launch.contains("_recvSeq = 0;"))
-    // 管道里交出两把：「MPS2」+ 存储密钥 + 消息密钥
+    // 管道里交出两把：「MPS3」+ 存储密钥 + 消息密钥（+ 交接的戳、历史读数）
     let handoff = try body(of: "- (NSData *)handoff {", in: agent, length: 400)
-    #expect(handoff.contains(#"dataWithBytes:"MPS2" length:4"#))
+    #expect(handoff.contains(#"dataWithBytes:"MPS3" length:4"#))
     #expect(handoff.contains("appendBytes:_key length:KEY_BYTES") && handoff.contains("appendBytes:_skey length:KEY_BYTES"))
     // 被拉回来时从管道读「MPA2」+ 存储密钥 + 新的消息密钥
     let adopt = try body(of: "- (void)adoptUI:(pid_t)pid {", in: agent)
@@ -86,7 +86,7 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
 /// 界面退出前等 agent 回 ack（最多 0.5 秒）；agent 那边，界面刚退出的 3 秒内，它退出前发的 quitAll / relaunch 仍然认。
 @Test func quitAllAndRelaunchAreAcknowledgedOrHonouredLate() throws {
     let link = try source("Sources/MacPulse/Support/AgentLink.swift")
-    let wait = try body(of: "func postAndWaitForAck(_ name: String, timeout: TimeInterval = 0.5) -> Bool {", in: link, length: 500)
+    let wait = try body(of: "func postAndWaitForAck(_ name: String, _ info: [String: Any] = [:], timeout: TimeInterval = 0.5) -> Bool {", in: link, length: 500)
     #expect(wait.contains("kill(pid, 0) == 0"))
     #expect(wait.contains("ackedSeq >= seq"))
     #expect(link.contains(#"observe("ack")"#))
@@ -95,11 +95,11 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
     let quit = try body(of: "- (void)uiQuitAll:(NSNotification *)n {", in: agent, length: 300)
     #expect(quit.contains("_quitAfterUI = YES; [self ack];"))
     #expect(quit.contains("[self verifiedLate:n]") && quit.contains("[NSApp terminate:nil]"))
-    let relaunch = try body(of: "- (void)uiRelaunch:(NSNotification *)n {", in: agent, length: 300)
-    #expect(relaunch.contains("_relaunchAfterUI = YES; [self ack];"))
+    let relaunch = try body(of: "- (void)uiRelaunch:(NSNotification *)n {", in: agent, length: 700)
+    #expect(relaunch.contains("_relaunchAfterUI = YES;") && relaunch.contains("[self ack];"))
     #expect(relaunch.contains("[self verifiedLate:n]") && relaunch.contains(#"[self launchUI:@[@"--main"]]"#))
     // 界面退出时记下这个会话（进程号、消息密钥、序号）宽限 3 秒
-    let exited = try body(of: "- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {", in: agent, length: 700)
+    let exited = try body(of: "- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {", in: agent, length: 2400)
     #expect(exited.contains("_lastPid = _uiPid;") && exited.contains("memcpy(_lastSkey, _skey, KEY_BYTES);"))
     #expect(exited.contains("_lastUntil = NowMs() + 3000;"))
     let late = try body(of: "- (NSDictionary *)verifiedLate:(NSNotification *)n {", in: agent, length: 300)
@@ -236,17 +236,17 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
     #expect(SessionStore.writeAtomically(data, name: SessionStore.fileName, prefix: ".session-", directory: dir))
     let file = dir.appendingPathComponent(SessionStore.fileName)
     // 另一个 agent（另一把密钥）的界面来读：读不出，也不删
-    #expect(SessionStore.load(key: AgentLink.randomKey(), directory: dir) == nil)
+    #expect(SessionStore.load(key: AgentLink.randomKey(), stamp: .init(pid: 0, generation: 0), directory: dir) == nil)
     #expect(FileManager.default.fileExists(atPath: file.path))
     // 本来的那个：读出来，删掉
-    #expect(SessionStore.load(key: key, directory: dir)?.selection == "junk")
+    #expect(SessionStore.load(key: key, stamp: .init(pid: 0, generation: 0), directory: dir)?.selection == "junk")
     #expect(!FileManager.default.fileExists(atPath: file.path))
 }
 
 @Test func agentIsSingleInstanceAndVerifiesBeforeDeleting() throws {
     let agent = try source("Agent/MacPulseAgent.m")
     // history.bin：签名核对过才删
-    let take = try body(of: "- (void)takeHistoryBack {", in: agent, length: 1400)
+    let take = try body(of: "- (BOOL)takeHistoryBackFrom:(pid_t)expectedPid generation:(uint64_t)expectedGen {", in: agent, length: 1400)
     let verify = try #require(take.range(of: "if (!SameBytes(want, b + d.length - mac, mac))"))
     let unlink = try #require(take.range(of: #"unlinkat(dir, "history.bin", 0);"#))
     #expect(verify.lowerBound < unlink.lowerBound)

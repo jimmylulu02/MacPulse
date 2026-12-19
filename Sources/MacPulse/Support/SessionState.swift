@@ -60,13 +60,25 @@ enum SessionStore {
 
     /// 读回。签名核对通过才删掉文件；没有、读不出、签名不对都返回 nil，文件原样不动
     /// （签名不对的可能是另一个 agent 的界面存的，不能替它删）。
-    static func load(key: Data, directory dir: URL = directory) -> SessionSnapshot? {
+    /// stamp：agent 交来的、上一次完成交接的戳（见 AgentLink.Stamp）。文件里的戳和它不一样（交接没完成、
+    /// 闲着退出被取消后没删掉的旧文件）就不用，签名对的照样删掉；没有戳时什么都不用。
+    static func load(key: Data, stamp: AgentLink.Stamp?, directory dir: URL = directory) -> SessionSnapshot? {
         var snapshot: SessionSnapshot?
         _ = takeOwnedFile(named: fileName, in: dir, limit: maxStoredBytes + 36) { data in
-            snapshot = decode(data, key: key)
-            return snapshot != nil
+            guard let s = decode(data, key: key) else { return false }
+            if let stamp, s.stampPID == stamp.pid, s.stampGeneration == stamp.generation { snapshot = s }
+            return true
         }
         return snapshot
+    }
+
+    /// 删掉交接用的两个文件（闲着退出被取消、只存下了一半时）。
+    static func removeHandoffFiles(directory dir: URL = directory) {
+        let dirFD = openDirectory(dir)
+        guard dirFD >= 0 else { return }
+        unlinkat(dirFD, fileName, 0)
+        unlinkat(dirFD, "history.bin", 0)
+        close(dirFD)
     }
 
     /// 打开缓存目录（不存在就建）：不跟随符号链接，确认是自己的目录后每次都设回 0700（以前建好后被改过权限也改回来）。
@@ -144,8 +156,11 @@ struct SavedURL: Codable, Hashable {
 }
 
 struct SessionSnapshot: Codable {
-    static let currentVersion = 1
+    static let currentVersion = 2
     var version = SessionSnapshot.currentVersion
+    /// 哪一次存的（见 AgentLink.Stamp）：和 history.bin 一样，agent 收下那次交接后把戳交给下一个界面核对。
+    var stampPID: Int32 = 0
+    var stampGeneration: UInt64 = 0
     var savedAt: Date
     var selection: String?
     var panelPage: String
@@ -335,6 +350,8 @@ struct SessionSnapshot: Codable {
         var leftovers: [LeftoverEntry]
         var leftoverSelection: [String]
         var sharedWarning: Bool
+        /// 残留在扫描时的文件身份：恢复后重新找残留时，只给身份没变的项目带上之前的勾选。
+        var leftoverIdentities: [Identity] = []
         var lastRemoval: Removal?
         var lastRemovedAppName: String?
         var quitFailedAppName: String?

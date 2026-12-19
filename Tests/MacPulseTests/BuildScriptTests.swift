@@ -27,10 +27,13 @@ private func position(of needle: String, in text: String) -> String.Index? {
     let script = try buildScript()
     let verify = try #require(position(of: "if ! codesign --verify --strict \"$NEW\"; then", in: script))
     let compressedCheck = try #require(position(of: "if [[ \"$FLAGS_LINE\" != *compressed* ]]; then", in: script))
-    let removeOld = try #require(position(of: "rm -rf \"./$APP\"\nmv \"$NEW\" \"$APP\"", in: script))
-    #expect(compressedCheck < removeOld && verify < removeOld)
-    // 旧的只在这一处删
+    // 旧的先挪到一边（不删），新的放进来；都成功了才删挪开的旧包，出错就放回去（见 ReviewRound7Tests）
+    let moveOld = try #require(position(of: "mv \"./$APP\" \"./$OLD\"", in: script))
+    let placeNew = try #require(position(of: "mv \"./$NEW\" \"./$APP\"", in: script))
+    #expect(compressedCheck < moveOld && verify < moveOld && moveOld < placeNew)
+    // 删 ./$APP 只在换上的新包出了问题时（放回旧的之前）
     #expect(script.components(separatedBy: "rm -rf \"./$APP\"").count == 2)
+    #expect(script.contains("if [ \"$PLACED_APP\" = 1 ]; then rm -rf \"./$APP\"; fi"))
     // 新的暂存目录也不能是符号链接
     #expect(script.contains("build/MacPulse.app.new") && script.contains("MacPulse.app.stage MacPulse.app.new"))
 }

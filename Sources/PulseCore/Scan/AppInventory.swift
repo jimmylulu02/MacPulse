@@ -42,6 +42,17 @@ enum AppInventoryScan {
         return found
     }
 
+    /// 和 otherCopies 一样只读 Info.plist：每个装着的、有 bundle id 的应用包。
+    static func installedIdentifiers(in directories: [URL]) -> [InstalledIdentifier] {
+        var found: [InstalledIdentifier] = []
+        forEachApp(in: directories) { url, bundle in
+            if let id = bundle.bundleIdentifier {
+                found.append(InstalledIdentifier(url: url, resolvedPath: FileTree.resolvedURL(url).path, identifier: id))
+            }
+        }
+        return found
+    }
+
     /// 应用目录下（以及下一层的普通文件夹里）的每个 .app：不是 /System 里的、不是 com.apple.* 的，同一个真实路径只算一次。
     private static func forEachApp(in directories: [URL], _ body: (URL, Bundle) -> Void) {
         var seen: Set<String> = []

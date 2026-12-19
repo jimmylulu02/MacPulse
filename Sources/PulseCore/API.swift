@@ -521,6 +521,16 @@ public struct AppLeftover: Sendable, Identifiable, Hashable {
     }
 }
 
+/// 一个装着的应用包和它的 bundle id（resolvedPath：解析过符号链接的路径，用来认同一份拷贝）。
+public struct InstalledIdentifier: Sendable, Hashable {
+    public var url: URL
+    public var resolvedPath: String
+    public var identifier: String
+    public init(url: URL, resolvedPath: String, identifier: String) {
+        self.url = url; self.resolvedPath = resolvedPath; self.identifier = identifier
+    }
+}
+
 public final class AppInventory: Sendable {
     public let applicationDirectories: [URL]
     public let libraryRoot: URL
@@ -542,6 +552,12 @@ public final class AppInventory: Sendable {
     public func otherCopies(of app: InstalledApp) async -> [URL] {
         guard let id = app.bundleIdentifier else { return [] }
         return AppInventoryScan.otherCopies(in: applicationDirectories, identifier: id, excluding: app.url)
+    }
+
+    /// 现在装着的所有应用（和 listApps 找的是同一批，只读 Info.plist，很快）：应用包和它的 bundle id。
+    /// 卸载前用它现查：残留是不是属于另一个现在装着的应用、还有没有同 id 的另一份拷贝（列表可能是很久以前读的或恢复的）。
+    public func installedIdentifiers() async -> [InstalledIdentifier] {
+        AppInventoryScan.installedIdentifiers(in: applicationDirectories)
     }
 
     /// 找这个应用在 libraryRoot 下留下的文件。主要按 bundle id 精确匹配（以及 bundle id + "." 开头的变体）；

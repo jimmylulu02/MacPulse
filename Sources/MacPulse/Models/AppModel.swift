@@ -208,7 +208,7 @@ final class AppModel {
         if AgentLink.isSplit, let handoff = AgentLink.handoff {
             // agent 记下的最近读数接到图表前面；上次退出时存下的界面状态读回来（读完文件就删掉）
             restoreHistory(handoff.history)
-            if let saved = SessionStore.load(key: handoff.key) {
+            if let saved = SessionStore.load(key: handoff.key, stamp: handoff.stamp) {
                 restoredSecurity = saved.security != nil
                 restoreSession(saved)
             }
@@ -332,7 +332,7 @@ final class AppModel {
     /// 程序文件在运行中被更新替换后路径会读不到，这种进程照样可以结束；
     /// 自己、pid 1、结束了会注销整个会话的进程（loginwindow 等）一律不动。
     nonisolated static func isSameProcess(_ p: ProcessSample) -> Bool {
-        guard p.pid > 1, p.pid != getpid(), let start = p.startTime,
+        guard p.pid > 1, p.pid != getpid(), p.pid != AgentLink.currentAgentPID, let start = p.startTime,
               ProcessControl.startTime(pid: p.pid) == start else { return false }
         let current = ProcessControl.executablePath(pid: p.pid)
         if ProcessControl.isCritical(executablePath: current ?? p.executablePath, name: p.name) { return false }
@@ -526,6 +526,10 @@ final class AppModel {
     }
 
     var attentionCount: Int { issues.filter { $0.severity != .info }.count }
+
+    /// 「需要注意」的项数算得出来了：第一次完整采样（磁盘、内存、电池、温度）和安全检查都有结果了。
+    /// 之前界面不把项数报给菜单栏的 agent（见 AgentBridge.currentState）。
+    var attentionReady: Bool { healthSnapshot != nil && security != nil }
 
     /// 上一个界面进程扫描到的「需要检查的启动项」个数（由菜单栏常驻进程转交）；nil：不知道。
     @ObservationIgnored var carriedRiskyLaunchItems: Int? = AgentLink.launch.risky

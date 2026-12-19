@@ -82,6 +82,18 @@ final class AIQuotaModel {
         return valid
     }
 
+    /// 存档里每个来源已经过了的最近一次重置时间（loadCache 会把这些窗口去掉，所以单独读）。
+    /// 恢复「一分钟内不重复查」的节流时用：节流是在重置之前记下的，重置后就不能再拦着不查。
+    nonisolated static func passedResets(from defaults: UserDefaults?, now: Date) -> [AIProvider: Date] {
+        guard let data = defaults?.data(forKey: cacheKey),
+              let entries = try? JSONDecoder().decode([AIProvider: CacheEntry].self, from: data) else { return [:] }
+        var out: [AIProvider: Date] = [:]
+        for (provider, entry) in entries where entry.quota.provider == provider {
+            if let last = entry.quota.windows.compactMap(\.resetsAt).filter({ $0 <= now }).max() { out[provider] = last }
+        }
+        return out
+    }
+
     /// 查到新结果后更新存档：成功就换成这次的；没装（卸载了）就删掉；其他失败保留上次那份。
     private func updateCache(_ provider: AIProvider, with result: Result<AIQuota, AIQuotaError>, at date: Date) {
         guard let defaults else { return }
@@ -464,6 +476,7 @@ extension AIQuotaModel {
 
     func restoreSession(answered: [String: Date], refreshedForReset reset: [String: Date], now: Date = Date()) {
         let current = clock()
+        let resets = Self.passedResets(from: defaults, now: now)
         for (raw, date) in answered {
             // 只给有结果可显示的来源恢复节流（结果来自偏好设置里存的上次额度）。上次查到的是「没装」之类的失败时
             // 结果不存，这里也就没有结果：恢复了节流，页面会一直显示「查询中」却不查，所以不恢复，打开页面时照常查
@@ -471,6 +484,12 @@ extension AIQuotaModel {
             // 时间在将来（改过系统时间）就不认，照常查
             let ago = now.timeIntervalSince(date)
             guard ago >= 0, ago.isFinite else { continue }
+            // 上次查询之后这个来源的额度已经重置过了（存档里有窗口的重置时间在两者之间；正在显示的结果里也算）：
+            // 节流不恢复，打开页面时照常查（一直开着时 startIfResetPassed 也会补查）
+            var passed = resets[provider]
+            if case .success(let quota)? = results[provider],
+               let shown = quota.windows.compactMap(\.resetsAt).filter({ $0 <= now }).max() { passed = max(passed ?? shown, shown) }
+            if let passed, passed > date { continue }
             answeredAt[provider] = current - .milliseconds(Int64(min(ago, 86_400) * 1000))
         }
         for (raw, date) in reset {

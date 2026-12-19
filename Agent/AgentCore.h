@@ -6,9 +6,9 @@
 
 #include <CommonCrypto/CommonHMAC.h>
 #include <fcntl.h>
-#include <math.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -21,7 +21,7 @@
 /// 在已核对过的目录里打开一个只读的普通文件：不跟随符号链接；带 O_NONBLOCK 打开，
 /// 换成 FIFO（命名管道）的不会卡在 open 上（没有写端时阻塞 open 会一直等下去），打开后再核对类型。
 /// 必须是自己的普通文件、不超过 limit 字节；否则返回 -1。返回的描述符已经去掉了 O_NONBLOCK。
-static int OpenOwnedRegularFileAt(int dir, const char *name, off_t limit) {
+static __attribute__((unused)) int OpenOwnedRegularFileAt(int dir, const char *name, off_t limit) {
     int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
@@ -33,20 +33,28 @@ static int OpenOwnedRegularFileAt(int dir, const char *name, off_t limit) {
 
 #pragma mark 崩溃标记
 
-/// agent 崩溃时（不是被强制退出、不是正常退出）在缓存目录里留下的标记：「MPC1」+ 进程号（4 字节，小端）+
-/// HMAC-SHA256（存储密钥）。界面的看门狗只在看到它时才把 agent 拉回来；被强制退出（kill -9、活动监视器的「强制退出」）
-/// 或正常退出时没有这个标记，界面不拉回来，自己也退出。格式和 AgentLink.crashMarker 一样（有测试核对）。
-/// 信号处理函数里只能调用异步信号安全的函数，所以内容事先算好放在这里，崩溃时只做 openat / write / close。
+/// 进程崩溃时（不是被强制退出、不是正常退出）在缓存目录里留下的标记：4 字节的类型 + 进程号（4 字节，小端）+
+/// HMAC-SHA256（存储密钥）。agent 用「MPC1」写 agent.crash：界面的看门狗只在看到它时才把 agent 拉回来；
+/// 界面进程用「MPCU」写 ui.crash（Sources/CrashMarker 编进界面，用的就是这里的代码）：agent 只在看到它时才当作界面崩溃、
+/// 自己留着；没有标记的（kill -9、活动监视器的「强制退出」）都当作用户让它退出，另一个进程也跟着退出。
+/// 格式和 AgentLink.crashMarker / uiCrashMarker 一样（有测试核对）。
+///
+/// 信号处理函数里只能调用异步信号安全的函数，所以内容、临时文件名、目录描述符都在启动时准备好，崩溃时只做
+/// unlinkat / openat / write / close / renameat：先写一个只有自己知道名字的临时文件（O_CREAT | O_EXCL | O_NOFOLLOW |
+/// O_NONBLOCK，0600），再改名盖到标记文件上。不打开标记文件本身：它被换成硬链接时不会改写链接到的文件，
+/// 换成 FIFO（命名管道）时不会卡住，换成符号链接时不跟随（改名只替换目录里的这个名字）。
 #define CRASH_MARKER_BYTES (8 + CC_SHA256_DIGEST_LENGTH)
 static unsigned char gCrashMarker[CRASH_MARKER_BYTES];
 static volatile sig_atomic_t gCrashMarkerReady = 0;
 static int gCrashDir = -1;
+static char gCrashTemp[64];          // 「.crash-<进程号>-<随机数>」：启动时定好
+static char gCrashName[32] = "agent.crash";
 static const int kCrashSignals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS };
 
-/// 用当前的存储密钥和进程号算好标记（启动时、界面把 agent 拉回来换了密钥后各调用一次）。
-static void PrepareCrashMarker(const unsigned char key[CORE_KEY_BYTES], int32_t pid) {
+/// 用当前的存储密钥和进程号算好标记（启动时、界面把 agent 拉回来换了密钥后各调用一次）。magic：4 个字符。
+static __attribute__((unused)) void PrepareCrashMarkerWithMagic(const char *magic, const unsigned char key[CORE_KEY_BYTES], int32_t pid) {
     unsigned char buf[CRASH_MARKER_BYTES];
-    memcpy(buf, "MPC1", 4);
+    memcpy(buf, magic, 4);
     memcpy(buf + 4, &pid, 4);
     CCHmac(kCCHmacAlgSHA256, key, CORE_KEY_BYTES, buf, 8, buf + 8);
     gCrashMarkerReady = 0;
@@ -54,15 +62,34 @@ static void PrepareCrashMarker(const unsigned char key[CORE_KEY_BYTES], int32_t 
     gCrashMarkerReady = 1;
 }
 
+/// agent 的标记（MPC1）。
+static __attribute__((unused)) void PrepareCrashMarker(const unsigned char key[CORE_KEY_BYTES], int32_t pid) {
+    PrepareCrashMarkerWithMagic("MPC1", key, pid);
+}
+
+/// 定下写到哪里：dir 是已核对过的缓存目录描述符（进程结束前一直开着），name 是标记文件名。
+/// 临时文件名带进程号和随机数，崩溃时不用再算。
+static __attribute__((unused)) void SetCrashMarkerFile(int dir, const char *name) {
+    gCrashDir = dir;
+    strlcpy(gCrashName, name, sizeof(gCrashName));
+    snprintf(gCrashTemp, sizeof(gCrashTemp), ".crash-%d-%08x%08x", (int)getpid(), arc4random(), arc4random());
+}
+
+/// 写标记：只用异步信号安全的函数。临时文件名事先没人知道；万一已经有同名的东西（上一个同进程号的进程留下的、
+/// 有人放的硬链接 / FIFO），先只删掉这个名字（不碰它指向的内容）再独占地新建。
+static void WriteCrashMarker(void) {
+    if (!gCrashMarkerReady || gCrashDir < 0 || !gCrashTemp[0]) return;
+    unlinkat(gCrashDir, gCrashTemp, 0);
+    int fd = openat(gCrashDir, gCrashTemp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    ssize_t n = write(fd, gCrashMarker, sizeof(gCrashMarker));
+    close(fd);
+    if (n != (ssize_t)sizeof(gCrashMarker) || renameat(gCrashDir, gCrashTemp, gCrashDir, gCrashName) != 0)
+        unlinkat(gCrashDir, gCrashTemp, 0);
+}
+
 static void CrashSignalHandler(int sig) {
-    if (gCrashMarkerReady && gCrashDir >= 0) {
-        // 不跟随符号链接；只写一次，界面核对长度和签名
-        int fd = openat(gCrashDir, "agent.crash", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd >= 0) {
-            (void)write(fd, gCrashMarker, sizeof(gCrashMarker));
-            close(fd);
-        }
-    }
+    WriteCrashMarker();
 #ifdef AGENT_CORE_TEST
     // 测试里不真的崩溃（免得每跑一次测试就多一份崩溃报告），用退出码报告收到的信号
     _exit(100 + sig);
@@ -72,10 +99,9 @@ static void CrashSignalHandler(int sig) {
     raise(sig);
 }
 
-/// 登记崩溃信号的处理函数。dir：已核对过的缓存目录描述符（进程结束前一直开着）。
-/// 栈溢出时原来的栈用不了，处理函数在单独的栈上运行。
-static void InstallCrashHandlers(int dir) {
-    gCrashDir = dir;
+/// 登记崩溃信号的处理函数，标记写到 dir 里的 name。栈溢出时原来的栈用不了，处理函数在单独的栈上运行。
+static __attribute__((unused)) void InstallCrashHandlersNamed(int dir, const char *name) {
+    SetCrashMarkerFile(dir, name);
     static char altStack[64 * 1024];
     stack_t ss = { .ss_sp = altStack, .ss_size = sizeof(altStack), .ss_flags = 0 };
     sigaltstack(&ss, NULL);
@@ -87,26 +113,7 @@ static void InstallCrashHandlers(int dir) {
     for (size_t i = 0; i < sizeof(kCrashSignals) / sizeof(kCrashSignals[0]); i++) sigaction(kCrashSignals[i], &sa, NULL);
 }
 
-#pragma mark 磁盘可用空间的估算
-
-/// 磁盘告警（可用 < 15%）用的「重要用途可用空间」估算。精确值（含可清除空间）要问 CacheDelete，比较慢；
-/// statfs 很快，但不含可清除空间。所以用上次精确查询的结果，加上从那以后 statfs 量到的变化来估算。
-///
-/// rawNow：现在 statfs 的可用空间；exactAvail、exactRaw：上次精确查询时的结果和同一时刻 statfs 的可用空间；
-/// sinceExactMs：距上次精确查询的毫秒数（还没查过、要求重新查时传负数）。返回估算值；返回负数表示这次要精确查询。
-///
-/// 不能用「statfs + 上次的可清除空间」：系统清掉可清除空间后 statfs 变多，而重要用途可用空间并没有变，
-/// 会把同一块空间算两次（例如 13% 可用、其中 8% 可清除，清掉后算成 21%，告警被错误地撤掉）。
-/// statfs 的变化分不清是删了文件（可用空间真的变多）还是清掉了可清除空间（不变），所以变化超过磁盘的 0.5% 就精确查一次；
-/// 不到 0.5% 时估算误差也不到 0.5 个百分点，小于下面离 15% 不到 1.5 个百分点就精确查的安全带，告警判断不会错。
-static double EstimateImportantFree(double rawNow, double exactAvail, double exactRaw, double total, double sinceExactMs) {
-    if (!(total > 0) || sinceExactMs < 0 || sinceExactMs > 60 * 1000 || exactAvail < 0 || exactRaw < 0) return -1;
-    double delta = rawNow - exactRaw;
-    if (fabs(delta) > total * 0.005) return -1;
-    double estimate = exactAvail + delta;
-    if (estimate < 0) estimate = 0;
-    if (fabs(estimate / total - 0.15) < 0.015) return -1;
-    return estimate;
-}
+/// agent：写 agent.crash。
+static __attribute__((unused)) void InstallCrashHandlers(int dir) { InstallCrashHandlersNamed(dir, "agent.crash"); }
 
 #endif

@@ -208,21 +208,31 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
 @Test func reloadCarriesTicksOnlyForTheSameAppAndTheLatestScan() {
     let a = "/L/Application Support/com.vendor.editor", b = "/L/Caches/com.vendor.editor"
     let old = app("com.vendor.editor", path: "/Applications/Editor.app")
+    let identities = [a: FileIdentity(device: 1, inode: 10, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil),
+                      b: FileIdentity(device: 1, inode: 11, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)]
     func model(selectedApp: InstalledApp) -> UninstallerModel {
         let m = UninstallerModel()
         m.apps = [selectedApp]
         m.selectedID = selectedApp.id
         m.leftovers = [leftover(a), leftover(b)]
         m.leftoverSelection = [a, b]          // select() 刚算出的默认勾选
+        m.leftoverIdentities = identities     // select() 记下的身份（和上次一样：没换过东西）
         return m
     }
     // 用户之前取消了 a
-    let snapshot = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [a, b], selection: [b], hadLeftovers: true)
+    let snapshot = UninstallerModel.CarrySnapshot(appID: old.id, previousApp: old, ids: [a, b], selection: [b], hadLeftovers: true,
+                                                  identities: identities)
 
     // 同一个应用、结果是本次重新读取算的：保留用户的选择
     let same = model(selectedApp: old)
     same.applyCarry(snapshot, selectGeneration: same.leftoverGeneration)
     #expect(same.leftoverSelection == [b])
+
+    // 第七轮：同一路径上换了东西（身份变了）：之前的勾选不按路径照搬，也不按默认勾上
+    let swapped = model(selectedApp: old)
+    swapped.leftoverIdentities[b] = FileIdentity(device: 1, inode: 99, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
+    swapped.applyCarry(snapshot, selectGeneration: swapped.leftoverGeneration)
+    #expect(swapped.leftoverSelection.isEmpty)
 
     // 期间用户又选了一次，本次结果已被更新的一次取代：不动当前勾选
     let superseded = model(selectedApp: old)

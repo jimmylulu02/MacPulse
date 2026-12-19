@@ -174,9 +174,6 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     int _securityIssues;    // -1：还不知道
     int _risky;             // 需要检查的启动项个数；-1：界面还没扫描过
     NSTimer *_timer;
-    double _lastExactDisk;  // 上一次精确查「重要用途可用空间」的时刻（-1：下次要精确查）
-    double _exactAvail;     // 那次查到的重要用途可用空间（字节，-1：没有）
-    double _exactRaw;       // 同一时刻 statfs 的可用空间（字节，-1：没有）
     BOOL _diskLow;
     HistPoint _ring[HISTORY_LIMIT];
     int _ringCount, _ringStart;
@@ -191,7 +188,7 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     double _lastQuickCrash;
     int _uiState;           // 界面推来的计数（界面在跑时以它为准）
     double _uiCPU, _uiMem;
-    BOOL _haveUIState;
+    BOOL _haveUIAttention;  // 界面报过「需要注意」的项数了（它第一次完整采样、安全检查都有结果后才报）
     BOOL _haveUIValues;
     BOOL _panelOpen;
     BOOL _pendingMain, _pendingActivate, _pendingSettings;
@@ -199,6 +196,12 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     NSString *_pendingRun;          // 菜单命令（见 runCommand:），界面准备好后交过去
     BOOL _testHooks;
     BOOL _menuChinese;
+    // 交接（见 AgentLink.Stamp）：界面闲着退出 / 换语言重新打开前存下 session.state、history.bin，两个文件带同一个戳
+    // （界面进程号 + 第几次存），存好后在 exiting / relaunch 消息里报来戳，等于「交接完成」。
+    pid_t _exitingPid;      // 报来戳的界面进程（0：这个界面还没完成交接，或交接被取消了）
+    uint64_t _exitingGen;
+    pid_t _stampPid;        // 收下的上一次交接，交给下一个界面核对 session.state（0：没有）
+    uint64_t _stampGen;
 }
 
 - (instancetype)init {
@@ -208,9 +211,6 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
         _center = NSDistributedNotificationCenter.defaultCenter;
         _securityIssues = -1;
         _risky = -1;
-        _lastExactDisk = -1;
-        _exactAvail = -1;
-        _exactRaw = -1;
         uint64_t mem = 0; size_t size = sizeof(mem);
         if (sysctlbyname("hw.memsize", &mem, &size, NULL, 0) == 0) _memTotal = mem;
         _testHooks = [NSProcessInfo.processInfo.environment[@"MACPULSE_TEST_HOOKS"] isEqualToString:@"1"];
@@ -500,7 +500,7 @@ static NSString *MacFor(const unsigned char *key, NSString *name, long long pid,
 #pragma mark 菜单栏图标
 
 - (int)attention {
-    if (_uiPid && _haveUIState) return _uiState;
+    if (_uiPid && _haveUIAttention) return _uiState;
     return _dynamicIssues + (_securityIssues > 0 ? _securityIssues : 0) + (_risky > 0 ? 1 : 0);
 }
 
@@ -728,29 +728,19 @@ static CFTypeRef CopyProperty(io_registry_entry_t e, const char *key) {
 }
 
 /// 启动磁盘可用空间 < 15%，和 AppModel.snapshotIssues 一样：可用 = 「重要用途」可用容量（含可清除空间），
-/// 读不到时依次退回「可用容量」和 statfs。
-/// 精确值要问 CacheDelete，一次几毫秒到几十毫秒，是空闲时最大的开销；statfs 不到 1 微秒。所以平时用上次精确查询的结果
-/// 加上从那以后 statfs 的变化来估算（见 AgentCore.h 的 EstimateImportantFree）；statfs 变化超过磁盘的 0.5%、
-/// 离 15% 不到 1.5 个百分点、或上次精确查询已过 60 秒时，就照以前的节奏（每次采样）精确查询。
-/// 磁盘真的快满时和以前一样每 5 秒精确判断一次，不会更晚。
+/// 读不到时依次退回「可用容量」和 statfs。和以前的 AppModel 一样每次采样（5 秒）都精确地问一次：
+/// 用 statfs 的变化来估算会在「系统清掉可清除空间」和「写入新文件」互相抵消时漏掉磁盘快满（实测精确查询不多占内存，
+/// 每次只多几毫秒 CPU）。
 - (BOOL)diskIsLow {
-    struct statfs fs;
-    if (statfs("/", &fs) != 0) return [self exactDiskIsLow];
-    double total = (double)fs.f_blocks * fs.f_bsize;
-    double raw = (double)fs.f_bavail * fs.f_bsize;
-    double since = _lastExactDisk < 0 ? -1 : NowMs() - _lastExactDisk;
-    double estimate = EstimateImportantFree(raw, _exactAvail, _exactRaw, total, since);
-    if (estimate < 0) return [self exactDiskIsLow];
-    return estimate / total < 0.15;
+    return [self exactDiskIsLow];
 }
 
 - (BOOL)exactDiskIsLow {
-    _lastExactDisk = NowMs();
     NSURL *root = [NSURL fileURLWithPath:@"/" isDirectory:YES];
     NSDictionary *v = [root resourceValuesForKeys:@[NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
                                                     NSURLVolumeAvailableCapacityForImportantUsageKey] error:nil];
     long long total = [v[NSURLVolumeTotalCapacityKey] longLongValue];
-    if (total <= 0) { _exactAvail = _exactRaw = -1; return NO; }
+    if (total <= 0) return NO;
     long long important = [v[NSURLVolumeAvailableCapacityForImportantUsageKey] longLongValue];
     long long standard = [v[NSURLVolumeAvailableCapacityKey] longLongValue];
     unsigned long long avail;
@@ -761,8 +751,6 @@ static CFTypeRef CopyProperty(io_registry_entry_t e, const char *key) {
     else if (standard > 0) avail = standard;
     else avail = raw;
     if (avail > (unsigned long long)total) avail = total;
-    _exactAvail = haveFS ? (double)avail : -1;
-    _exactRaw = haveFS ? (double)raw : -1;
     return (double)avail / (double)total < 0.15;
 }
 
@@ -889,10 +877,10 @@ static long PositiveInt(id v) {
 
 - (void)testDump:(NSNotification *)n {
     NSStatusBarButton *b = _item.button;
-    fprintf(stderr, "[agent] visible=%d title=\"%s\" image=%s template=%d highlighted=%d ax=\"%s\" attention=%d dynamic=%d security=%d risky=%d diskLow=%d fromUI=%d policy=%ld ui=%d ready=%d history=%d menu=%s\n",
+    fprintf(stderr, "[agent] visible=%d title=\"%s\" image=%s template=%d highlighted=%d ax=\"%s\" attention=%d dynamic=%d security=%d risky=%d diskLow=%d fromUI=%d uiAttention=%d policy=%ld ui=%d ready=%d history=%d menu=%s\n",
             _item.visible, b.title.UTF8String, b.image.accessibilityDescription.UTF8String ?: "-",
             b.image.template, b.highlighted, (b.accessibilityLabel ?: @"-").UTF8String, [self attention], _dynamicIssues, _securityIssues, _risky, _diskLow,
-            _uiPid && _haveUIValues, (long)NSApp.activationPolicy, _uiPid, _uiReady, _ringCount,
+            _uiPid && _haveUIValues, _uiPid && _haveUIAttention, (long)NSApp.activationPolicy, _uiPid, _uiReady, _ringCount,
             NSApp.mainMenu.itemArray.firstObject.submenu.itemArray.lastObject.title.UTF8String);
 }
 
@@ -904,45 +892,79 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     for (int i = 0; i < count; i++) [d appendBytes:&ring[(start + i) % HISTORY_LIMIT] length:sizeof(HistPoint)];
 }
 
-/// 拉起界面时经管道交过去：「MPS2」、存储密钥、这次会话的消息密钥、历史读数。只有这个子进程读得到。
+/// 拉起界面时经管道交过去：「MPS3」、存储密钥、这次会话的消息密钥、上一次完成交接的戳（进程号 + 第几次，没有时都是 0）、
+/// 历史读数。只有这个子进程读得到。戳只交一次：界面读 session.state 时核对它（见 AgentLink.parseHandoff）。
 - (NSData *)handoff {
-    NSMutableData *d = [NSMutableData dataWithBytes:"MPS2" length:4];
+    NSMutableData *d = [NSMutableData dataWithBytes:"MPS3" length:4];
     [d appendBytes:_key length:KEY_BYTES];
     [d appendBytes:_skey length:KEY_BYTES];
+    int32_t pid = _stampPid;
+    uint64_t gen = _stampPid ? _stampGen : 0;
+    [d appendBytes:&pid length:4];
+    [d appendBytes:&gen length:8];
+    _stampPid = 0; _stampGen = 0;
     AppendPoints(d, _ring, _ringStart, _ringCount);
     return d;
 }
 
-/// 界面退出前把自己的历史写进缓存目录（带 HMAC），agent 读回来接着记，下次再交给界面。
-/// 签名核对通过（确实是这一个 agent 的界面写的）才删文件：别的 agent、别的程序放的文件不动。
-- (void)takeHistoryBack {
+/// 界面退出前把自己的历史写进缓存目录：「MPH2」+ 戳（进程号 4 字节 + 第几次 8 字节）+ 读数 + HMAC（存储密钥），
+/// 格式和 HistoryCodec.signedFile 一样（有测试核对）。agent 读回来接着记，下次再交给界面。
+/// 只收这次交接的那一份：戳必须就是那个界面在 exiting / relaunch 消息里报来的（pid、gen）。签名对得上（确实是这一个 agent 的
+/// 界面写的）才删文件：戳对不上的是旧的（例如闲着退出被取消后没删掉的），删掉不用；别的 agent、别的程序放的文件不动。
+/// 收下了返回 YES。
+- (BOOL)takeHistoryBackFrom:(pid_t)expectedPid generation:(uint64_t)expectedGen {
     int dir = OpenCacheDir(_cacheDir);
-    if (dir < 0) return;
+    if (dir < 0) return NO;
     // 不跟随符号链接；换成 FIFO 的不会卡住（见 OpenOwnedRegularFileAt）
     int fd = OpenOwnedRegularFileAt(dir, "history.bin", 64 * 1024);
-    if (fd < 0) { close(dir); return; }
+    if (fd < 0) { close(dir); return NO; }
     NSData *d = ReadAll(fd, 1000, 64 * 1024);
     close(fd);
-    size_t head = 8, mac = CC_SHA256_DIGEST_LENGTH;
-    if (d.length < head + mac || memcmp(d.bytes, "MPH1", 4) != 0) { close(dir); return; }
+    size_t head = 16, mac = CC_SHA256_DIGEST_LENGTH;
+    if (d.length < head + 4 + mac || memcmp(d.bytes, "MPH2", 4) != 0) { close(dir); return NO; }
     const unsigned char *b = d.bytes;
     unsigned char want[CC_SHA256_DIGEST_LENGTH];
     CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES, b, d.length - mac, want);
-    if (!SameBytes(want, b + d.length - mac, mac)) { close(dir); return; }
+    if (!SameBytes(want, b + d.length - mac, mac)) { close(dir); return NO; }
     unlinkat(dir, "history.bin", 0);
     close(dir);
-    uint32_t n; memcpy(&n, b + 4, 4);
-    if (n > HISTORY_LIMIT || head + (size_t)n * sizeof(HistPoint) + mac != d.length) return;
+    int32_t pid; uint64_t gen;
+    memcpy(&pid, b + 4, 4);
+    memcpy(&gen, b + 8, 8);
+    if (!expectedPid || pid != expectedPid || gen == 0 || gen != expectedGen) return NO;
+    uint32_t n; memcpy(&n, b + head, 4);
+    if (n > HISTORY_LIMIT || head + 4 + (size_t)n * sizeof(HistPoint) + mac != d.length) return NO;
     HistPoint pts[HISTORY_LIMIT];
-    memcpy(pts, b + head, n * sizeof(HistPoint));
+    memcpy(pts, b + head + 4, n * sizeof(HistPoint));
     for (uint32_t i = 0; i < n; i++) {
         HistPoint p = pts[i];
         double *f = (double *)&p;
-        for (int k = 0; k < 9; k++) if (!isfinite(f[k])) return;
+        for (int k = 0; k < 9; k++) if (!isfinite(f[k])) return NO;
     }
     memcpy(_ring, pts, n * sizeof(HistPoint));
     _ringStart = 0;
     _ringCount = (int)n;
+    return YES;
+}
+
+/// 界面崩溃时（不是被强制退出）它的崩溃信号处理函数留下的 ui.crash：「MPCU」+ 进程号 + HMAC（存储密钥），
+/// 格式和 AgentLink.uiCrashMarker 一样（有测试核对）。对得上就删掉并返回 YES。
+- (BOOL)takeUICrashMarker:(pid_t)pid {
+    int dir = OpenCacheDir(_cacheDir);
+    if (dir < 0) return NO;
+    int fd = OpenOwnedRegularFileAt(dir, "ui.crash", 64);
+    if (fd < 0) { close(dir); return NO; }
+    NSData *d = ReadAll(fd, 1000, 64);
+    close(fd);
+    unsigned char want[8 + CC_SHA256_DIGEST_LENGTH];
+    memcpy(want, "MPCU", 4);
+    int32_t p = pid;
+    memcpy(want + 4, &p, 4);
+    CCHmac(kCCHmacAlgSHA256, _key, KEY_BYTES, want, 8, want + 8);
+    BOOL ok = d.length == sizeof(want) && SameBytes(want, d.bytes, sizeof(want));
+    if (ok) unlinkat(dir, "ui.crash", 0);
+    close(dir);
+    return ok;
 }
 
 #pragma mark 界面进程
@@ -967,8 +989,9 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
         [weak onMain:@[@(task.processIdentifier), @(task.terminationReason == NSTaskTerminationReasonUncaughtSignal)]];
     };
     _uiReady = NO;
-    _haveUIState = NO;
+    _haveUIAttention = NO;
     _haveUIValues = NO;
+    _exitingPid = 0; _exitingGen = 0;
     _recvSeq = 0;
     // 每个界面会话一把新的消息密钥：以前的会话录下的消息（序号从 0 重新开始）在这里对不上
     arc4random_buf(_skey, KEY_BYTES);
@@ -1022,6 +1045,8 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     NSDictionary *u = [self verified:n];
     if (!u) return;
     _uiReady = YES;
+    // 界面闲着退出又取消了（它重新报 ready）：那次交接作废，存下的文件它自己删掉，这里也不再收
+    _exitingPid = 0; _exitingGen = 0;
     [self yieldToUI];
     // 程序坞里只留一个 MacPulse：界面进程有窗口、在前台时由它占程序坞图标，agent 退到后台；
     // 只为面板启动的界面进程不进程序坞，图标还是 agent 的
@@ -1037,13 +1062,16 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 - (void)uiStateMessage:(NSNotification *)n {
     NSDictionary *u = [self verified:n];
     if (!u) return;
-    _haveUIState = YES;
     if ([u[@"cpu"] isKindOfClass:NSNumber.class] && [u[@"mem"] isKindOfClass:NSNumber.class]) {
         _haveUIValues = YES;
         _uiCPU = [u[@"cpu"] doubleValue];
         _uiMem = [u[@"mem"] doubleValue];
     }
-    _uiState = [u[@"attention"] intValue];
+    // 界面第一次完整采样、安全检查有结果之前不报项数（见 AgentBridge.currentState）：这期间用自己算的，图标不会先闪回正常
+    if ([u[@"attention"] isKindOfClass:NSNumber.class]) {
+        _haveUIAttention = YES;
+        _uiState = [u[@"attention"] intValue];
+    }
     if (u[@"risky"] && [u[@"risky"] intValue] >= 0) _risky = [u[@"risky"] intValue];
     if (u[@"security"] && [u[@"security"] intValue] >= 0) _securityIssues = [u[@"security"] intValue];
     _show = [u[@"show"] boolValue];
@@ -1077,15 +1105,34 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 
 /// 换语言后重新打开：界面退出后由 agent 再拉起来。
 - (void)uiRelaunch:(NSNotification *)n {
-    if ([self verified:n]) { _relaunchAfterUI = YES; [self ack]; return; }
-    if (![self verifiedLate:n] || _terminating) return;
+    NSDictionary *u = [self verified:n];
+    if (u) {
+        _relaunchAfterUI = YES;
+        [self noteHandoff:u from:_uiPid];
+        [self ack];
+        return;
+    }
+    u = [self verifiedLate:n];
+    if (!u || _terminating) return;
+    // 比「界面已退出」晚到：交接在这里才算完成
+    uint64_t gen = [u[@"gen"] isKindOfClass:NSNumber.class] ? [u[@"gen"] unsignedLongLongValue] : 0;
+    if (gen && [self takeHistoryBackFrom:_lastPid generation:gen]) { _stampPid = _lastPid; _stampGen = gen; }
     [self launchUI:@[@"--main"]];
+}
+
+/// 界面在 exiting / relaunch 里报来交接的戳（两个文件都写好了）。
+- (void)noteHandoff:(NSDictionary *)u from:(pid_t)pid {
+    id gen = u[@"gen"];
+    if (![gen isKindOfClass:NSNumber.class] || [gen unsignedLongLongValue] == 0) return;
+    _exitingPid = pid;
+    _exitingGen = [gen unsignedLongLongValue];
 }
 
 /// 界面闲着要退出了：程序坞图标马上交回 agent；界面在前台的话，前台也交给 agent（菜单换成 agent 的小菜单）。
 - (void)uiExiting:(NSNotification *)n {
     NSDictionary *u = [self verified:n];
     if (!u) return;
+    [self noteHandoff:u from:_uiPid];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     if ([u[@"active"] boolValue]) [NSApp activate];
 }
@@ -1103,7 +1150,23 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 
 - (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {
     if (!_uiPid || pid != _uiPid) return;
-    BOOL quickCrash = crashed && NowMs() - _uiLaunchedAt < 5000;
+    // 交接完成了没有（界面报来了戳）：没完成的话存下的文件都不收，也不让下一个界面读 session.state
+    BOOL handoffDone = _exitingPid == pid && _exitingGen > 0;
+    uint64_t handoffGen = _exitingGen;
+    _exitingPid = 0; _exitingGen = 0;
+    _stampPid = 0; _stampGen = 0;
+    // 界面不是好好退出的：自己拉起的界面看退出原因（被信号结束）；界面重新拉起了 agent 时（不是子进程，拿不到退出原因）
+    // 看它退出前有没有说过（闲着退出、用户选了退出、换语言重新打开）。
+    // 这时只有它留下了签过名的崩溃标记才当作崩溃（照旧留着）；没有标记的是被强制退出的（活动监视器的「强制退出」、
+    // kill -9）：和以前强制退出 MacPulse 一样，整个应用都退出，存下的状态不留
+    BOOL announced = handoffDone || _quitAfterUI || _relaunchAfterUI;
+    BOOL abnormal = _uiTask ? crashed : !announced;
+    BOOL uiCrashed = NO;
+    if (abnormal && !_quitAfterUI) {
+        if ([self takeUICrashMarker:pid]) uiCrashed = YES;
+        else _quitAfterUI = YES;
+    }
+    BOOL quickCrash = uiCrashed && NowMs() - _uiLaunchedAt < 5000;
     if (quickCrash) _lastQuickCrash = NowMs();
     if (_uiWatch) { dispatch_source_cancel(_uiWatch); _uiWatch = nil; }
     // 记下这个会话：它退出前发的 quitAll / relaunch 可能还在路上
@@ -1114,7 +1177,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _uiTask = nil;
     _uiPid = 0;
     _uiReady = NO;
-    _haveUIState = NO;
+    _haveUIAttention = NO;
     _haveUIValues = NO;
     _panelOpen = NO;
     _pendingToggle = nil; _pendingMain = NO; _pendingActivate = NO; _pendingSettings = NO; _pendingRun = nil;
@@ -1127,13 +1190,12 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
         else [NSApp terminate:nil];
         return;
     }
-    [self takeHistoryBack];
+    if (handoffDone && [self takeHistoryBackFrom:pid generation:handoffGen]) { _stampPid = pid; _stampGen = handoffGen; }
     // 界面退出了，程序坞图标交回 agent（和以前一样，MacPulse 一直在程序坞里）
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     BOOL wasChinese = gChinese;
     [self readPrefs];
     if (wasChinese != gChinese || _menuChinese != gChinese) [self buildMenu];
-    _lastExactDisk = -1;   // 刚可能清理过空间：马上精确地重新看一次磁盘
     [self sampleNow];
     [self render];
     [self reschedule];
@@ -1149,7 +1211,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     if (dir < 0) return;
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:_cacheDir error:nil];
     for (NSString *name in names) {
-        if ([name hasPrefix:@".session-"] || [name hasPrefix:@".history-"] || [name hasPrefix:@".quit-"])
+        if ([name hasPrefix:@".session-"] || [name hasPrefix:@".history-"] || [name hasPrefix:@".quit-"] || [name hasPrefix:@".crash-"])
             unlinkat(dir, name.fileSystemRepresentation, 0);
     }
     close(dir);
@@ -1171,6 +1233,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     if (dir < 0) return;
     unlinkat(dir, "agent.quit", 0);
     unlinkat(dir, "agent.crash", 0);
+    unlinkat(dir, "ui.crash", 0);
     close(dir);
 }
 

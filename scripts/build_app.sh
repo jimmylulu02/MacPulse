@@ -35,7 +35,8 @@ if [ "$CLEAN" = 1 ] && [ -L .build ]; then
   echo "拒绝继续：.build 是符号链接，--clean-build 不删它。" >&2
   exit 1
 fi
-for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.new build/MacPulse.app.dSYM build/obj build/MacPulseAgent build/AppIcon.iconset \
+for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.new build/MacPulse.app.old build/MacPulse.app.dSYM \
+            build/MacPulse.app.dSYM.new build/MacPulse.app.dSYM.old build/obj build/MacPulseAgent build/AppIcon.iconset \
             Resources Resources/AppIcon.icns; do
   if [ -L "$path" ]; then
     echo "拒绝继续：$path 是符号链接，可能指向仓库外。请先移走它。" >&2
@@ -59,6 +60,9 @@ CORE_SOURCES=()
 while IFS= read -r f; do CORE_SOURCES+=("$ROOT/$f"); done < <(find Sources/PulseCore -name '*.swift' | sort)
 APP_SOURCES=()
 while IFS= read -r f; do APP_SOURCES+=("$ROOT/$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
+# 界面进程的崩溃标记（C，见 Sources/CrashMarker；代码和 agent 共用 Agent/AgentCore.h）
+CRASH_SOURCE="$ROOT/Sources/CrashMarker/CrashMarker.c"
+CRASH_INCLUDE="$ROOT/Sources/CrashMarker/include"
 # 图标已经提交在仓库里；没有时才现画（直接写 Resources/AppIcon.icns，不留中间文件）
 if [ ! -f Resources/AppIcon.icns ]; then
   swift scripts/make_icon.swift "$ROOT" >/dev/null
@@ -75,12 +79,16 @@ if [ "$(pwd -P)" != "$ROOT/build" ]; then
   exit 1
 fi
 BUILD_DIR="$(pwd -P)"
-for path in MacPulse.app MacPulse.app.stage MacPulse.app.new MacPulse.app.dSYM MacPulse.app.dSYM.tmp obj MacPulseAgent AppIcon.iconset; do
+for path in MacPulse.app MacPulse.app.stage MacPulse.app.new MacPulse.app.old MacPulse.app.dSYM MacPulse.app.dSYM.tmp MacPulse.app.dSYM.new \
+            MacPulse.app.dSYM.old obj MacPulseAgent AppIcon.iconset; do
   if [ -L "$path" ]; then
     echo "拒绝继续：build/$path 是符号链接。" >&2
     exit 1
   fi
 done
+# 上一次在换新包的那一瞬间被打断（旧的已挪开、新的还没放进来）：先把旧的放回去
+if [ ! -e MacPulse.app ] && [ -d MacPulse.app.old ]; then mv ./MacPulse.app.old ./MacPulse.app; fi
+if [ ! -e MacPulse.app.dSYM ] && [ -d MacPulse.app.dSYM.old ]; then mv ./MacPulse.app.dSYM.old ./MacPulse.app.dSYM; fi
 
 # 正式版按体积优化：-Osize + 整个程序一起做链接时优化（LTO），再去掉符号表。
 # 程序文件从 6.2 MB 降到约 1.7 MB，界面和功能不变。
@@ -104,14 +112,15 @@ else
   swiftc "${SWIFTFLAGS[@]}" -module-name PulseCore \
     -emit-module -emit-module-path "./$OBJ/PulseCore.swiftmodule" \
     -c "${CORE_SOURCES[@]}" -o "./$OBJ/PulseCore.o"
-  swiftc "${SWIFTFLAGS[@]}" -module-name MacPulse -I "./$OBJ" \
+  clang -Os -Wall -Werror -target "$TARGET" -isysroot "$SDK" -I "$CRASH_INCLUDE" -c "$CRASH_SOURCE" -o "./$OBJ/CrashMarker.o"
+  swiftc "${SWIFTFLAGS[@]}" -module-name MacPulse -I "./$OBJ" -I "$CRASH_INCLUDE" \
     -c "${APP_SOURCES[@]}" -o "./$OBJ/MacPulse.o"
   # -no_exported_symbols：主程序不需要导出符号（-internalize-at-link 已假定整个程序在这一次链接里）
   # -machine-outliner-reruns：把重复的机器指令片段多合并几轮
   # -platform_version：程序里记的 SDK 版本和 swift build 出来的一样，等于最低系统版本（26.0）。
   #   系统框架（SwiftUI 等）按这个版本决定用新旧哪套行为，写成 27.0 时设置页文字的显示方式就变了。
   swiftc -sdk "$SDK" -target "$TARGET" -Osize -lto=llvm-full -emit-executable \
-    "./$OBJ/PulseCore.o" "./$OBJ/MacPulse.o" \
+    "./$OBJ/PulseCore.o" "./$OBJ/MacPulse.o" "./$OBJ/CrashMarker.o" \
     -no-stdlib-rpath -Xlinker -rpath -Xlinker /usr/lib/swift \
     -Xlinker -dead_strip -Xlinker -no_exported_symbols \
     -Xlinker -mllvm -Xlinker -machine-outliner-reruns=3 \
@@ -135,11 +144,15 @@ rm -rf ./AppIcon.iconset
 
 APP=MacPulse.app
 STAGE=MacPulse.app.stage
-# 拼好、压缩、核对过签名的新应用包先放在这里，最后才换掉旧的：中途哪一步失败，上一次打好的 MacPulse.app 都原样留着
+# 拼好、压缩、核对过签名的新应用包和它的 dSYM 先放在 .new 里，两样都核对过才一起换上：
+# 中途哪一步失败，上一次打好的 MacPulse.app 和 dSYM 都原样留着（两份对得上）
 NEW=MacPulse.app.new
+OLD=MacPulse.app.old
 DSYM=MacPulse.app.dSYM
+DSYM_NEW=MacPulse.app.dSYM.new
+DSYM_OLD=MacPulse.app.dSYM.old
 # 旧版本留下的没去符号的整份程序（约 4.5 MB），现在改成更小的 dSYM
-rm -rf "./$STAGE" "./$NEW" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
+rm -rf "./$STAGE" "./$NEW" "./$OLD" "./$DSYM_NEW" "./$DSYM_OLD" "./$DSYM.tmp" ./MacPulse.symbols
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources/en.lproj" "$STAGE/Contents/Resources/zh-Hans.lproj"
 cp "$AGENT_BIN" "$STAGE/Contents/MacOS/MacPulse"
 rm -f "$AGENT_BIN"
@@ -149,10 +162,10 @@ cp "$BIN" "$STAGE/Contents/MacOS/MacPulseUI"
 # 它不带程序代码，比留一整份没去符号的程序小（2.7 MB 对 4.5 MB，压缩后约 0.5 MB 对 2.4 MB）。去符号不改 UUID，两份对得上。
 dsymutil "$BIN" -o "$DSYM.tmp" 2> >(grep -v 'no debug symbols in executable' >&2)
 if [ "$COMPRESS" = 1 ]; then
-  ditto --noclone --hfsCompression "$DSYM.tmp" "$DSYM"
+  ditto --noclone --hfsCompression "$DSYM.tmp" "$DSYM_NEW"
   rm -rf "./$DSYM.tmp"
 else
-  mv "$DSYM.tmp" "$DSYM"
+  mv "$DSYM.tmp" "$DSYM_NEW"
 fi
 strip "$STAGE/Contents/MacOS/MacPulseUI"
 # 中间文件（约 19 MB）默认不留；MACPULSE_KEEP_OBJ=1 时保留，方便排查编译问题
@@ -206,14 +219,37 @@ else
   mv "$STAGE" "$NEW"
 fi
 if ! codesign --verify --strict "$NEW"; then
-  rm -rf "./$NEW"
+  rm -rf "./$NEW" "./$DSYM_NEW"
   echo "拒绝继续：新打好的应用包签名核对没通过。上一次打好的应用包没动。" >&2
   exit 1
 fi
-# 新的都核对过了，才换掉旧的
-rm -rf "./$APP"
-mv "$NEW" "$APP"
-codesign --verify --strict "$APP"
+# dSYM 要和新的界面程序是同一次编译（UUID 相同），否则崩溃报告对不上函数名
+UI_UUID="$(dwarfdump --uuid "$NEW/Contents/MacOS/MacPulseUI" | awk '{print $2}')"
+DSYM_UUID="$(dwarfdump --uuid "$DSYM_NEW"/Contents/Resources/DWARF/* | awk '{print $2}')"
+if [ -z "$UI_UUID" ] || [ "$UI_UUID" != "$DSYM_UUID" ]; then
+  rm -rf "./$NEW" "./$DSYM_NEW"
+  echo "拒绝继续：dSYM 和新的界面程序对不上（$UI_UUID / $DSYM_UUID）。上一次打好的应用包没动。" >&2
+  exit 1
+fi
+# 新的两样都核对过了，才换掉旧的：先把旧的挪到一边（不删），新的放进来；哪一步失败就把旧的放回去
+set +e
+SWAP_OK=1; MOVED_APP=0; MOVED_DSYM=0; PLACED_APP=0; PLACED_DSYM=0
+if [ -e "./$APP" ]; then mv "./$APP" "./$OLD" && MOVED_APP=1 || SWAP_OK=0; fi
+if [ "$SWAP_OK" = 1 ] && [ -e "./$DSYM" ]; then mv "./$DSYM" "./$DSYM_OLD" && MOVED_DSYM=1 || SWAP_OK=0; fi
+if [ "$SWAP_OK" = 1 ]; then mv "./$NEW" "./$APP" && PLACED_APP=1 || SWAP_OK=0; fi
+if [ "$SWAP_OK" = 1 ]; then mv "./$DSYM_NEW" "./$DSYM" && PLACED_DSYM=1 || SWAP_OK=0; fi
+if [ "$SWAP_OK" = 1 ]; then codesign --verify --strict "./$APP" || SWAP_OK=0; fi
+if [ "$SWAP_OK" != 1 ]; then
+  if [ "$PLACED_DSYM" = 1 ]; then rm -rf "./$DSYM"; fi
+  if [ "$PLACED_APP" = 1 ]; then rm -rf "./$APP"; fi
+  if [ "$MOVED_DSYM" = 1 ]; then mv "./$DSYM_OLD" "./$DSYM"; fi
+  if [ "$MOVED_APP" = 1 ]; then mv "./$OLD" "./$APP"; fi
+  rm -rf "./$NEW" "./$DSYM_NEW"
+  echo "拒绝继续：换上新的应用包时出错，上一次打好的应用包和 dSYM 已放回原处。" >&2
+  exit 1
+fi
+set -e
+rm -rf "./$OLD" "./$DSYM_OLD"
 
 if [ "$CLEAN" = 1 ]; then
   cd "$ROOT"

@@ -24,10 +24,12 @@ let package = Package(
                 .linkedFramework("CoreWLAN"),
             ]
         ),
+        // 界面进程的崩溃标记（C，和 agent 共用 Agent/AgentCore.h 里的代码，信号处理函数里只做异步信号安全的事）。
+        .target(name: "CrashMarker"),
         // 界面：SwiftUI 应用 + 菜单栏。
         .executableTarget(
             name: "MacPulse",
-            dependencies: ["PulseCore"],
+            dependencies: ["PulseCore", "CrashMarker"],
             swiftSettings: sizeOptimized
         ),
         .testTarget(
@@ -38,7 +40,7 @@ let package = Package(
         // 界面层里不依赖窗口的逻辑（删除目标核对、卸载残留判断等）。
         .testTarget(
             name: "MacPulseTests",
-            dependencies: ["MacPulse", "PulseCore"],
+            dependencies: ["MacPulse", "PulseCore", "CrashMarker"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

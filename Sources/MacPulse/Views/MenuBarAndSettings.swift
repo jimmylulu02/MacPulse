@@ -107,7 +107,8 @@ struct MenuBarPanel: View {
                 } label: {
                     Label(model.smartScan == .running ? L("正在扫描…", "Scanning…") : L("智能扫描", "Smart Scan"),
                           systemImage: "sparkle.magnifyingglass")
-                        .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion)
+                        // 面板看不见时（收起后 SwiftUI 不销毁它）不在后台一直画重复的符号动画，同读数（见 liveReadings）
+                        .symbolEffect(.pulse, isActive: model.smartScan == .running && !reduceMotion && model.panelVisible)
                 }
                 .buttonStyle(PanelButtonStyle(prominent: true))
                 .disabled(model.smartScan == .running)
@@ -184,7 +185,7 @@ struct MenuBarPanel: View {
                     go(.speed)
                 } label: {
                     Label(model.speed.running ? L("正在测速…", "Testing…") : L("测速", "Speed Test"), systemImage: "speedometer")
-                        .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion)
+                        .symbolEffect(.variableColor.iterative, isActive: model.speed.running && !reduceMotion && model.panelVisible)
                         .font(.caption)
                 }
                 .buttonStyle(SmallGlassButtonStyle(shape: Capsule(), size: nil,
