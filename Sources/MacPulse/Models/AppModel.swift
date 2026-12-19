@@ -64,7 +64,7 @@ struct HistoryPoint: Identifiable, Sendable {
 }
 
 /// 概览和菜单栏里「需要注意」的事项。
-struct HealthIssue: Identifiable {
+struct HealthIssue: Identifiable, Equatable {
     enum Severity { case warning, critical, info }
     let id: String
     let severity: Severity
@@ -137,34 +137,166 @@ final class AppModel {
     var panelPage: PanelPage = .status
 
     /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
-    var mainWindowVisible = false
-    var panelVisible = false
+    var mainWindowVisible = false {
+        didSet {
+            guard mainWindowVisible != oldValue else { return }
+            // 窗口可能一打开就被别的窗口挡着（这时不会再收到「被挡住」的通知），所以打开时先看一眼
+            refreshMainWindowOnScreen()
+            visibilityChanged()
+        }
+    }
+    var panelVisible = false { didSet { if panelVisible != oldValue { visibilityChanged() } } }
+    /// 主窗口此刻真的看得见：没有最小化、没有隐藏、没被别的窗口整个挡住、不在别的桌面、屏幕没锁或睡眠。
+    /// 看不见时和关掉主窗口一样：慢一点采样、不取进程列表；重新露出来马上补采一次。
+    @ObservationIgnored private var mainWindowOnScreen = true
+    /// 主窗口里有内容给人看（打开着，并且看得见）。
+    private var windowShowsContent: Bool { mainWindowVisible && mainWindowOnScreen }
+
+    /// 主窗口开着但谁也看不见（面板也没开）：读数照常采，但先不交给窗口，免得藏起来的窗口每次都重画数字动画。
+    /// 菜单栏图标用自己的读数（menuBarCPU 等），不受影响；窗口一露出来就把最新的一次性补上（不播动画）。
+    private var holdingWindowUpdates: Bool { mainWindowVisible && !mainWindowOnScreen && !panelVisible }
+    @ObservationIgnored private var holding = false
+    /// 最新一次采样（窗口藏起来时 snapshot 停在藏起来那一刻，这里照样更新）。
+    @ObservationIgnored private(set) var latestSnapshot: SystemSnapshot?
+    /// 窗口藏起来期间攒下的历史点，露出来时并进 history。
+    @ObservationIgnored private var pendingHistory: [HistoryPoint] = []
+    /// 菜单栏图标上显示的 CPU、内存占用。只在显示的百分数变了时才更新。
+    private(set) var menuBarCPU: Double = 0
+    private(set) var menuBarMemory: Double = 0
+    /// 「需要注意」用的读数：只在算出来的提示（标题、严重程度）变了时才换，见 issues。
+    private(set) var healthSnapshot: SystemSnapshot?
 
     private var loop: Task<Void, Never>?
     private var lastSample = Date.distantPast
     private var historyCounter = 0
+    /// 采样循环在等下一次采样；可见性或刷新频率变了就提前叫醒它重新算。
+    @ObservationIgnored private var nap: Task<Void, Never>?
+    @ObservationIgnored private var occlusionObserver: NSObjectProtocol?
 
     private init() {}
 
     func start() {
         guard loop == nil else { return }
         QuitDrill.startIfOn(speed)
+        observeMainWindowOcclusion()
         loop = Task { [weak self] in
             await self?.runLoop()
         }
+    }
+
+    /// 两次采样之间的间隔：有界面在看时按设置，只有菜单栏图标时至少 5 秒。
+    var samplingInterval: Double {
+        let visible = windowShowsContent || panelVisible
+        return visible ? prefs.refreshInterval : max(5, prefs.refreshInterval)
     }
 
     private func runLoop() async {
         let monitor = self.monitor
         info = await Task.detached(priority: .utility) { monitor.systemInfo() }.value
         Task { await refreshSecurity() }
+        var woken = false
         while !Task.isCancelled {
-            let visible = mainWindowVisible || panelVisible
-            let interval = visible ? prefs.refreshInterval : max(5, prefs.refreshInterval)
-            if Date().timeIntervalSince(lastSample) >= interval {
+            // 照原来的节奏：每 0.4 秒看一次到没到时间（所以实际间隔是设置值再多 0～0.4 秒）。
+            // 只是不再空转：直接睡到下一个 0.4 秒刻度上该采样的那一刻。
+            // 中途被叫醒（窗口、面板开关，刷新频率改了）就按新的间隔重算；叫醒后至少再等一个刻度，
+            // 和原来一样让打开窗口时那一次立即采样先跑，不会紧接着重复采一次。
+            let interval = samplingInterval
+            let elapsed = Date().timeIntervalSince(lastSample)
+            if elapsed >= interval, !woken {
                 await sampleNow()
+                woken = await napFor(0.4)
+                continue
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            let ticks = ((interval - elapsed) / 0.4).rounded(.up)
+            woken = await napFor(max(1, ticks) * 0.4)
+        }
+    }
+
+    /// 睡 seconds 秒；被 wakeLoop() 提前叫醒时返回 true。
+    private func napFor(_ seconds: Double) async -> Bool {
+        watchRefreshInterval()
+        let task = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        nap = task
+        await task.value
+        if nap == task { nap = nil }
+        return task.isCancelled
+    }
+
+    private func wakeLoop() {
+        nap?.cancel()
+    }
+
+    /// 刷新频率改了就叫醒采样循环。只挂一个观察，触发后再挂下一个（不会越积越多）。
+    @ObservationIgnored private var watchingRefreshInterval = false
+    private func watchRefreshInterval() {
+        guard !watchingRefreshInterval else { return }
+        watchingRefreshInterval = true
+        withObservationTracking { _ = prefs.refreshInterval } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.watchingRefreshInterval = false
+                self?.wakeLoop()
+            }
+        }
+    }
+
+    // MARK: 主窗口看不看得见
+
+    private func observeMainWindowOcclusion() {
+        guard occlusionObserver == nil else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mainWindowOcclusionMayHaveChanged() }
+        }
+    }
+
+    /// SwiftUI 给 Window(id: "main") 建的窗口，标识是 "main" 或以 "main-" 开头。
+    nonisolated static func isMainWindowIdentifier(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == "main" || identifier.hasPrefix("main-")
+    }
+
+    private func mainWindowOcclusionMayHaveChanged() {
+        guard refreshMainWindowOnScreen() else { return }
+        visibilityChanged()
+        if mainWindowOnScreen, mainWindowVisible {
+            // 重新露出来：马上补采一次，数字和进程列表不用等下一个周期
+            Task { await sampleNow() }
+        }
+    }
+
+    /// 重新看主窗口是不是看得见；变了返回 true。
+    @discardableResult
+    private func refreshMainWindowOnScreen() -> Bool {
+        let windows = NSApp.windows.filter { Self.isMainWindowIdentifier($0.identifier?.rawValue) }
+        // 找不到主窗口时按看得见处理（和原来一样照常采样）。以系统报的遮挡状态为准：
+        // 没摆上屏幕、最小化、所在的应用被隐藏、整个被挡住、在别的桌面、锁屏或屏幕睡眠时都不含 .visible
+        let onScreen = windows.isEmpty || windows.contains { $0.occlusionState.contains(.visible) }
+        guard onScreen != mainWindowOnScreen else { return false }
+        mainWindowOnScreen = onScreen
+        return true
+    }
+
+    /// 窗口、面板开关或主窗口被挡住 / 露出来之后调用。
+    private func visibilityChanged() {
+        let hold = holdingWindowUpdates
+        if holding, !hold { releaseHeldUpdates() }
+        holding = hold
+        wakeLoop()
+    }
+
+    /// 把藏起来期间的读数一次性交给界面。不播动画：看起来就像窗口一直在更新，没有数字一路滚过来。
+    private func releaseHeldUpdates() {
+        guard latestSnapshot != nil || !pendingHistory.isEmpty else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if let latest = latestSnapshot { snapshot = latest }
+            if !pendingHistory.isEmpty {
+                history.append(contentsOf: pendingHistory)
+                pendingHistory = []
+                trimHistory()
+            }
         }
     }
 
@@ -174,11 +306,13 @@ final class AppModel {
         if sampling { resampleRequested = true; return }
         sampling = true
         defer { sampling = false }
+        // 保险：万一漏了遮挡通知，每次采样前再核对一次主窗口看不看得见
+        if mainWindowVisible, refreshMainWindowOnScreen() { visibilityChanged() }
         repeat {
             resampleRequested = false
             lastSample = Date()
             let monitor = self.monitor
-            let windowWantsProcesses = mainWindowVisible && (selection == .monitor || selection == .overview)
+            let windowWantsProcesses = windowShowsContent && (selection == .monitor || selection == .overview)
             let wantProcesses = windowWantsProcesses || panelVisible
             // 菜单栏面板永远显示 CPU 前三；主窗口按内存排时单独再取一份按 CPU 的
             let sort = windowWantsProcesses ? processSort : .cpu
@@ -194,11 +328,10 @@ final class AppModel {
                 }
                 return (snap, monitor.topProcesses(limit: 60, sortBy: sort), nil)
             }.value
-            snapshot = result.0
+            publish(result.0)
             if let procs = result.1 { processes = procs }
             if let procs = result.1, sort == .cpu { panelProcesses = Array(procs.prefix(3)) }
             if let panel = result.2 { panelProcesses = panel }
-            appendHistory(result.0)
         } while resampleRequested
     }
 
@@ -261,14 +394,37 @@ final class AppModel {
         return ProcessControl.terminate(pid: p.pid, force: true, expectedStart: p.startTime)
     }
 
-    private func appendHistory(_ s: SystemSnapshot) {
+    /// 一次采样的结果交给界面：菜单栏图标、「需要注意」随时更新；窗口藏起来时其余的先攒着。
+    private func publish(_ s: SystemSnapshot) {
+        latestSnapshot = s
+        let memory = Self.memoryFraction(of: s)
+        let cpu = s.cpu.total
+        if Fmt.percent(cpu) != Fmt.percent(menuBarCPU) { menuBarCPU = cpu }
+        if Fmt.percent(memory) != Fmt.percent(menuBarMemory) { menuBarMemory = memory }
+        if healthSnapshot == nil || Self.snapshotIssues(s) != Self.snapshotIssues(healthSnapshot) { healthSnapshot = s }
         historyCounter += 1
-        let mem = s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : 0
-        history.append(HistoryPoint(
-            id: historyCounter, date: s.timestamp, cpu: s.cpu.total, cpuUser: s.cpu.user, cpuSystem: s.cpu.system,
-            memory: mem, download: s.network.downloadBytesPerSecond, upload: s.network.uploadBytesPerSecond,
-            diskRead: s.diskIO.readBytesPerSecond, diskWrite: s.diskIO.writeBytesPerSecond, gpu: s.gpu.utilization))
-        if history.count > 150 { history.removeFirst(history.count - 150) }
+        let point = HistoryPoint(
+            id: historyCounter, date: s.timestamp, cpu: cpu, cpuUser: s.cpu.user, cpuSystem: s.cpu.system,
+            memory: memory, download: s.network.downloadBytesPerSecond, upload: s.network.uploadBytesPerSecond,
+            diskRead: s.diskIO.readBytesPerSecond, diskWrite: s.diskIO.writeBytesPerSecond, gpu: s.gpu.utilization)
+        if holding {
+            pendingHistory.append(point)
+            if pendingHistory.count > Self.historyLimit { pendingHistory.removeFirst(pendingHistory.count - Self.historyLimit) }
+            return
+        }
+        snapshot = s
+        history.append(point)
+        trimHistory()
+    }
+
+    static let historyLimit = 150
+
+    private func trimHistory() {
+        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
+    }
+
+    nonisolated static func memoryFraction(of s: SystemSnapshot) -> Double {
+        s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : 0
     }
 
     func refreshSecurity() async {
@@ -294,27 +450,38 @@ final class AppModel {
 
     // MARK: 派生数据
 
-    var bootDisk: DiskVolume? { snapshot?.disks.first(where: { $0.mountPoint == "/" }) ?? snapshot?.disks.first }
+    var bootDisk: DiskVolume? { Self.bootDisk(of: snapshot) }
 
-    var memoryFraction: Double {
-        guard let m = snapshot?.memory, m.total > 0 else { return 0 }
-        return Double(m.used) / Double(m.total)
-    }
+    var memoryFraction: Double { snapshot.map(Self.memoryFraction(of:)) ?? 0 }
 
     var diskFraction: Double {
         guard let d = bootDisk, d.total > 0 else { return 0 }
         return Double(d.used) / Double(d.total)
     }
 
-    var memoryIsStrained: Bool {
-        guard let m = snapshot?.memory else { return false }
+    var memoryIsStrained: Bool { Self.memoryIsStrained(snapshot) }
+
+    nonisolated static func memoryIsStrained(_ s: SystemSnapshot?) -> Bool {
+        guard let m = s?.memory else { return false }
         return m.pressure != .normal || m.swapUsed > m.total / 4
+    }
+
+    nonisolated static func bootDisk(of s: SystemSnapshot?) -> DiskVolume? {
+        s?.disks.first(where: { $0.mountPoint == "/" }) ?? s?.disks.first
     }
 
     /// 需要注意的事项，按严重程度排序。
     var issues: [HealthIssue] {
+        var list = Self.snapshotIssues(healthSnapshot)
+        appendStatusIssues(to: &list)
+        let order: [HealthIssue.Severity] = [.critical, .warning, .info]
+        return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
+    }
+
+    /// 由采样读数（磁盘、内存、电池、温度）得出的提示。healthSnapshot 只在这一部分变了时才换。
+    nonisolated static func snapshotIssues(_ snapshot: SystemSnapshot?) -> [HealthIssue] {
         var list: [HealthIssue] = []
-        if let d = bootDisk, d.total > 0 {
+        if let d = bootDisk(of: snapshot), d.total > 0 {
             let free = Double(d.available) / Double(d.total)
             if free < 0.15 {
                 list.append(HealthIssue(
@@ -323,7 +490,7 @@ final class AppModel {
                     actionTitle: L("查找可清理的文件", "Find Files to Clean"), target: .junk, settingsURL: nil))
             }
         }
-        if let m = snapshot?.memory, memoryIsStrained {
+        if let m = snapshot?.memory, memoryIsStrained(snapshot) {
             list.append(HealthIssue(
                 id: "memory", severity: m.pressure == .critical ? .critical : .warning,
                 // 标题按真实原因写：系统报压力偏高，或者只是交换文件用得多。
@@ -346,6 +513,11 @@ final class AppModel {
                 title: L("此 Mac 过热，系统正在降频", "This Mac is overheating and is being throttled"),
                 actionTitle: L("查看占用最高的应用", "View Top Apps"), target: .monitor, settingsURL: nil))
         }
+        return list
+    }
+
+    /// 安全设置、启动项、垃圾扫描结果得出的提示。
+    private func appendStatusIssues(to list: inout [HealthIssue]) {
         if let s = security {
             if s.sipEnabled == false {
                 list.append(HealthIssue(id: "sip", severity: .critical, title: L("系统完整性保护已关闭", "System Integrity Protection is off"),
@@ -380,8 +552,6 @@ final class AppModel {
                                     title: L("未开启完全磁盘访问权限，部分位置无法扫描", "Full Disk Access is off. Some locations cannot be scanned."),
                                     actionTitle: L("打开设置", "Open Settings"), target: nil, settingsURL: SystemSettings.fullDiskAccess))
         }
-        let order: [HealthIssue.Severity] = [.critical, .warning, .info]
-        return list.sorted { order.firstIndex(of: $0.severity)! < order.firstIndex(of: $1.severity)! }
     }
 
     var attentionCount: Int { issues.filter { $0.severity != .info }.count }
