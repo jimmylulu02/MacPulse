@@ -64,57 +64,57 @@ private func installed(_ pairs: [(String, String)]) -> [InstalledIdentifier] {
 
     // 都没变：都删（按现在的身份，删除时每一项再核对一次）
     var plan = UninstallerModel.leftoverRemovalPlan([support, prefs], scanned: scanned, app: app, appPath: "/Applications/X.app",
-                                                    installed: alone, sharedWarningAcknowledged: false, appWasQuit: false)
+                                                    installed: alone, sharedWarningAcknowledged: false, appNotRunning: false)
     #expect(plan.keep == [support, prefs] && plan.refused.isEmpty)
     #expect(plan.expected[support.path] == scanned[support.path])
 
     // 扫描后 com.x.app.helper 成了另一个装着的应用的 id：不删（列表是旧的也一样）
     plan = UninstallerModel.leftoverRemovalPlan([helper], scanned: scanned, app: app, appPath: "/Applications/X.app",
                                                 installed: alone + installed([("/Applications/Helper.app", "com.x.app.helper")]),
-                                                sharedWarningAcknowledged: false, appWasQuit: false)
+                                                sharedWarningAcknowledged: false, appNotRunning: false)
     #expect(plan.keep.isEmpty && plan.refused.map(\.url) == [helper])
 
     // 没有身份记录：不删
     plan = UninstallerModel.leftoverRemovalPlan([support], scanned: [:], app: app, appPath: "/Applications/X.app",
-                                                installed: alone, sharedWarningAcknowledged: false, appWasQuit: false)
+                                                installed: alone, sharedWarningAcknowledged: false, appNotRunning: false)
     #expect(plan.keep.isEmpty && plan.refused.count == 1)
 
     // 同一路径上换成了另一个目录（例如另一个应用新建的）：不删
     try FileManager.default.removeItem(at: support)
     try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
     plan = UninstallerModel.leftoverRemovalPlan([support], scanned: scanned, app: app, appPath: "/Applications/X.app",
-                                                installed: alone, sharedWarningAcknowledged: false, appWasQuit: true)
+                                                installed: alone, sharedWarningAcknowledged: false, appNotRunning: true)
     #expect(plan.keep.isEmpty && plan.refused.count == 1, "目录换过了，退出应用也不能当理由")
 
     // 偏好设置文件被改写（原子写入，inode 也变了）
     try Data("rewritten by the app".utf8).write(to: prefs, options: .atomic)
     plan = UninstallerModel.leftoverRemovalPlan([prefs], scanned: scanned, app: app, appPath: "/Applications/X.app",
-                                                installed: alone, sharedWarningAcknowledged: false, appWasQuit: false)
-    #expect(plan.keep.isEmpty, "没请应用退出时，文件变了就不删")
-    // 是 MacPulse 刚请这个应用退出的：它退出时改写自己的普通文件，同一个卷上、还是普通文件的按改写后的样子删
+                                                installed: alone, sharedWarningAcknowledged: false, appNotRunning: false)
+    #expect(plan.keep.isEmpty, "应用还在跑时，文件变了就不删")
+    // 应用没在运行（MacPulse 请它退出的、用户自己退出的都算）：它退出时改写自己的普通文件，同一个卷上、还是普通文件的按改写后的样子删
     plan = UninstallerModel.leftoverRemovalPlan([prefs], scanned: scanned, app: app, appPath: "/Applications/X.app",
-                                                installed: alone, sharedWarningAcknowledged: false, appWasQuit: true)
+                                                installed: alone, sharedWarningAcknowledged: false, appNotRunning: true)
     #expect(plan.keep == [prefs] && plan.expected[prefs.path] == FileIdentity.of(prefs))
     // 换成了符号链接：类型变了，不删
     try FileManager.default.removeItem(at: prefs)
     try FileManager.default.createSymbolicLink(at: prefs, withDestinationURL: dir)
     plan = UninstallerModel.leftoverRemovalPlan([prefs], scanned: scanned, app: app, appPath: "/Applications/X.app",
-                                                installed: alone, sharedWarningAcknowledged: false, appWasQuit: true)
+                                                installed: alone, sharedWarningAcknowledged: false, appNotRunning: true)
     #expect(plan.keep.isEmpty)
 
     // 还装着同 id 的另一份拷贝
     let freshScan = FileIdentity.snapshot([support])
     let withCopy = alone + installed([("/Applications/X Beta.app", "com.x.app"), ("/Applications/X.app", "com.x.app")])
     plan = UninstallerModel.leftoverRemovalPlan([support], scanned: freshScan, app: app, appPath: "/Applications/X.app",
-                                                installed: withCopy, sharedWarningAcknowledged: false, appWasQuit: false)
+                                                installed: withCopy, sharedWarningAcknowledged: false, appNotRunning: false)
     #expect(plan.keep.isEmpty, "没显示过提醒：一项都不删")
     plan = UninstallerModel.leftoverRemovalPlan([support], scanned: freshScan, app: app, appPath: "/Applications/X.app",
-                                                installed: withCopy, sharedWarningAcknowledged: true, appWasQuit: false)
+                                                installed: withCopy, sharedWarningAcknowledged: true, appNotRunning: false)
     #expect(plan.keep == [support], "提醒显示着、用户自己勾的：照删（和以前一样）")
     // 要卸载的这一份自己（同一路径）不算「另一份拷贝」
     plan = UninstallerModel.leftoverRemovalPlan([support], scanned: freshScan, app: app, appPath: "/Applications/X.app",
                                                 installed: alone + installed([("/Applications/X.app", "com.x.app")]),
-                                                sharedWarningAcknowledged: false, appWasQuit: false)
+                                                sharedWarningAcknowledged: false, appNotRunning: false)
     #expect(plan.keep == [support])
 }
 
@@ -158,7 +158,10 @@ private func installed(_ pairs: [(String, String)]) -> [InstalledIdentifier] {
     #expect(model.leftovers.count == 2)
     let ticked = Set(model.leftoverSelection.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
     #expect(ticked.contains(kept.resolvingSymlinksInPath().path), "没变的照旧勾着")
-    #expect(!ticked.contains(swapped.resolvingSymlinksInPath().path), "换过的不按路径带勾选")
+    // 第八轮：换过的不按路径带之前的选择，按现在的身份重新套默认规则（它是专属这个应用的，默认勾）
+    #expect(ticked.contains(swapped.resolvingSymlinksInPath().path), "换过的按默认规则勾")
+    let fresh = try #require(model.leftovers.first { $0.url.resolvingSymlinksInPath().path == swapped.resolvingSymlinksInPath().path })
+    #expect(model.leftoverIdentities[fresh.url.path] == FileIdentity.of(fresh.url), "记下的是换过之后的身份")
 }
 
 /// 提醒显示着时点「卸载」：清单记下「用户看着提醒勾的」，卸载前现查到同 id 的拷贝也不再拒绝（和以前一样）。
@@ -313,17 +316,19 @@ private let harness: URL? = {
 }
 
 /// 界面被强制退出（没有崩溃标记）时 agent 也退出、不留状态；有崩溃标记时照旧留着。闲着退出、用户选了退出不受影响。
+/// 第八轮：拿得到退出状态时按信号判断（见 ReviewRound8Tests.uiExitIsClassifiedBySignalFirst）。
 @Test func agentQuitsWhenTheUIIsForceQuit() throws {
     let agent = try source("Agent/MacPulseAgent.m")
-    let exited = try body(of: "- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {", in: agent, length: 3000)
+    let exited = try body(of: "- (void)uiExited:(pid_t)pid signal:(int)sig {", in: agent, length: 3400)
     #expect(exited.contains("BOOL announced = handoffDone || _quitAfterUI || _relaunchAfterUI;"))
-    #expect(exited.contains("BOOL abnormal = _uiTask ? crashed : !announced;"))
-    let check = try #require(exited.range(of: "if ([self takeUICrashMarker:pid]) uiCrashed = YES;"))
-    let quit = try #require(exited.range(of: "else _quitAfterUI = YES;"))
-    let cleanup = try #require(exited.range(of: "if (_quitAfterUI) {\n        [self removeSessionFiles];"))
-    #expect(check.lowerBound < quit.lowerBound && quit.lowerBound < cleanup.lowerBound)
-    // 自己拉起的界面：被信号结束才算「不是好好退出」
-    #expect(agent.contains("@(task.terminationReason == NSTaskTerminationReasonUncaughtSignal)"))
+    let check = try #require(exited.range(of: "BOOL marker = [self takeUICrashMarker:pid];"))
+    let classify = try #require(exited.range(of: "UIExitKind kind = ClassifyUIExit(sig, announced, marker);"))
+    let quit = try #require(exited.range(of: "if (kind == UIExitForceQuit) _quitAfterUI = YES;"))
+    let cleanup = try #require(exited.range(of: "if (_quitAfterUI) {\n        [self quitWithUI];"))
+    #expect(check.lowerBound < classify.lowerBound && classify.lowerBound < quit.lowerBound && quit.lowerBound < cleanup.lowerBound)
+    #expect(try body(of: "- (void)quitWithUI {", in: agent, length: 200).contains("[self removeSessionFiles];"))
+    // 自己拉起的界面：被信号结束时带上信号
+    #expect(agent.contains("int sig = task.terminationReason == NSTaskTerminationReasonUncaughtSignal ? task.terminationStatus : 0;"))
 }
 
 // MARK: - B3：磁盘（见 ReviewRound6Tests.agentQueriesImportantUsageCapacityEverySample）
@@ -401,10 +406,12 @@ private let harness: URL? = {
 
     let agent = try source("Agent/MacPulseAgent.m")
     #expect(try body(of: "- (void)uiReady:(NSNotification *)n {", in: agent, length: 300).contains("_exitingPid = 0; _exitingGen = 0;"))
-    #expect(try body(of: "- (void)uiExiting:(NSNotification *)n {", in: agent, length: 200).contains("[self noteHandoff:u from:_uiPid];"))
-    let exited = try body(of: "- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {", in: agent, length: 3500)
+    #expect(try body(of: "- (void)uiExiting:(NSNotification *)n {", in: agent, length: 300).contains("[self noteHandoff:u from:_uiPid];"))
+    let exited = try body(of: "- (void)uiExited:(pid_t)pid signal:(int)sig {", in: agent, length: 3500)
     #expect(exited.contains("BOOL handoffDone = _exitingPid == pid && _exitingGen > 0;"))
-    #expect(exited.contains("if (handoffDone && [self takeHistoryBackFrom:pid generation:handoffGen]) { _stampPid = pid; _stampGen = handoffGen; }"))
+    #expect(exited.contains("[self finishUIExit:pid generation:handoffDone ? handoffGen : 0 quickCrash:quickCrash];"))
+    let finishExit = try body(of: "- (void)finishUIExit:(pid_t)pid generation:(uint64_t)gen quickCrash:(BOOL)quickCrash {", in: agent, length: 300)
+    #expect(finishExit.contains("if (gen && [self takeHistoryBackFrom:pid generation:gen]) { _stampPid = pid; _stampGen = gen; }"))
     let handoff = try body(of: "- (NSData *)handoff {", in: agent, length: 600)
     #expect(handoff.contains("_stampPid = 0; _stampGen = 0;"))
     #expect(try source("Sources/MacPulse/Models/AppModel.swift").contains("SessionStore.load(key: handoff.key, stamp: handoff.stamp)"))
@@ -507,6 +514,6 @@ private actor Calls {
     #expect(verify.lowerBound < aside.lowerBound && aside.lowerBound < place.lowerBound && place.lowerBound < placeDsym.lowerBound)
     #expect(placeDsym.lowerBound < restore.lowerBound && restore.lowerBound < drop.lowerBound)
     #expect(!script.contains(#"rm -rf "./$APP"\#nmv"#))
-    // 上一次在换的那一瞬间被打断：先把旧的放回去
-    #expect(script.contains("if [ ! -e MacPulse.app ] && [ -d MacPulse.app.old ]; then mv ./MacPulse.app.old ./MacPulse.app; fi"))
+    // 上一次在换的那一瞬间被打断：先放回去（第八轮：两样一起放回，见 ReviewRound8Tests）
+    #expect(script.contains("bash \"$ROOT/scripts/recover_swap.sh\"\n"))
 }

@@ -228,11 +228,12 @@ private func leftover(_ path: String, byName: Bool = false) -> AppLeftover {
     same.applyCarry(snapshot, selectGeneration: same.leftoverGeneration)
     #expect(same.leftoverSelection == [b])
 
-    // 第七轮：同一路径上换了东西（身份变了）：之前的勾选不按路径照搬，也不按默认勾上
+    // 同一路径上换了东西（身份变了）：之前的选择不按路径照搬，按这次重新算的默认勾选（第八轮；第七轮时一律不勾）。
+    // 用户取消了的 a 换过了：默认勾回来；没换过的 b 照用户的选择
     let swapped = model(selectedApp: old)
-    swapped.leftoverIdentities[b] = FileIdentity(device: 1, inode: 99, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
+    swapped.leftoverIdentities[a] = FileIdentity(device: 1, inode: 99, type: UInt16(S_IFDIR), size: nil, modifiedSeconds: nil, modifiedNanoseconds: nil)
     swapped.applyCarry(snapshot, selectGeneration: swapped.leftoverGeneration)
-    #expect(swapped.leftoverSelection.isEmpty)
+    #expect(swapped.leftoverSelection == [a, b])
 
     // 期间用户又选了一次，本次结果已被更新的一次取代：不动当前勾选
     let superseded = model(selectedApp: old)

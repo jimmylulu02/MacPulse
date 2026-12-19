@@ -51,6 +51,7 @@
 #define HISTORY_LIMIT 150          // 和 AppModel.historyLimit 一样
 #define SAMPLE_INTERVAL 5.0        // 没有看得见的窗口时 AppModel 的采样间隔（max(5, 刷新间隔)）
 #define KEY_BYTES 32
+#define UI_EXIT_GRACE 0.75         // 界面没说一声就退出时，等晚到的 exiting 多久（秒）
 
 static double NowMs(void) {
     struct timeval tv;
@@ -202,6 +203,14 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     uint64_t _exitingGen;
     pid_t _stampPid;        // 收下的上一次交接，交给下一个界面核对 session.state（0：没有）
     uint64_t _stampGen;
+    // 界面退出了却还没说一声（exiting 可能比「进程已退出」晚到，例如 agent 正好被暂停了一下）：先等一会儿再定
+    // 交接收不收、是不是被强制退出（见 uiExited:signal:）。等的期间要拉起界面的，等定了再拉（晚到的消息只认刚退出的那个会话）
+    BOOL _exitPending;
+    pid_t _pendingPid;
+    BOOL _pendingQuit;      // 等不到 exiting 时：当作被强制退出，整个应用一起退出
+    NSTimer *_exitTimer;
+    NSArray<NSString *> *_deferredLaunch;
+    BOOL _smartScanRunning; // 界面报来的：正在智能扫描（agent 菜单里的「智能扫描」变灰）
 }
 
 - (instancetype)init {
@@ -409,6 +418,14 @@ static const struct { const char *raw; const char *zh; const char *en; } kSectio
 }
 
 - (void)menuMain:(id)sender { [self openMain]; }
+
+/// 智能扫描正在跑时，菜单里的「智能扫描」变灰（和界面自己的菜单一样，.disabled(model.smartScan == .running)）。
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(runCommand:) && [item.representedObject isEqual:@"smartScan"]) return ![self smartScanBusy];
+    return YES;
+}
+
+- (BOOL)smartScanBusy { return _uiPid && _smartScanRunning; }
 
 - (void)menuSettings:(id)sender {
     [self yieldToUI];
@@ -877,11 +894,11 @@ static long PositiveInt(id v) {
 
 - (void)testDump:(NSNotification *)n {
     NSStatusBarButton *b = _item.button;
-    fprintf(stderr, "[agent] visible=%d title=\"%s\" image=%s template=%d highlighted=%d ax=\"%s\" attention=%d dynamic=%d security=%d risky=%d diskLow=%d fromUI=%d uiAttention=%d policy=%ld ui=%d ready=%d history=%d menu=%s\n",
+    fprintf(stderr, "[agent] visible=%d title=\"%s\" image=%s template=%d highlighted=%d ax=\"%s\" attention=%d dynamic=%d security=%d risky=%d diskLow=%d fromUI=%d uiAttention=%d policy=%ld ui=%d ready=%d history=%d smartScanEnabled=%d menu=%s\n",
             _item.visible, b.title.UTF8String, b.image.accessibilityDescription.UTF8String ?: "-",
             b.image.template, b.highlighted, (b.accessibilityLabel ?: @"-").UTF8String, [self attention], _dynamicIssues, _securityIssues, _risky, _diskLow,
             _uiPid && _haveUIValues, _uiPid && _haveUIAttention, (long)NSApp.activationPolicy, _uiPid, _uiReady, _ringCount,
-            NSApp.mainMenu.itemArray.firstObject.submenu.itemArray.lastObject.title.UTF8String);
+            ![self smartScanBusy], NSApp.mainMenu.itemArray.firstObject.submenu.itemArray.lastObject.title.UTF8String);
 }
 
 #pragma mark 交给界面的历史读数
@@ -971,6 +988,8 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 
 - (void)launchUI:(NSArray<NSString *> *)args {
     if (_uiPid || _terminating) return;
+    // 上一个界面刚退出、还在等它晚到的 exiting：等定了再拉（见 resolvePendingExit:announced:）
+    if (_exitPending) { _deferredLaunch = args; return; }
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:_uiPath];
     NSMutableArray *a = [NSMutableArray arrayWithObjects:@"--agent-pid", [NSString stringWithFormat:@"%d", getpid()], nil];
@@ -985,8 +1004,10 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     NSPipe *pipe = [NSPipe pipe];
     t.standardInput = pipe;
     __weak Agent *weak = self;
+    // 退出状态：被哪个信号结束（0：正常退出）。见 ClassifyUIExit
     t.terminationHandler = ^(NSTask *task) {
-        [weak onMain:@[@(task.processIdentifier), @(task.terminationReason == NSTaskTerminationReasonUncaughtSignal)]];
+        int sig = task.terminationReason == NSTaskTerminationReasonUncaughtSignal ? task.terminationStatus : 0;
+        [weak onMain:@[@(task.processIdentifier), @(sig)]];
     };
     _uiReady = NO;
     _haveUIAttention = NO;
@@ -1031,14 +1052,35 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _uiLaunchedAt = NowMs();
     // 界面收到后重新报一遍 ready 和菜单栏要显示的数
     [self post:@"hello" body:nil];
+    [self watchAdoptedUI:pid];
+}
+
+/// 不是自己拉起的界面（没有 NSTask）：用 kqueue 的 NOTE_EXITSTATUS 等它退出，拿到退出状态（被哪个信号结束）。
+/// 系统不给（或登记前它就退出了）时退回只知道「退出了」的办法，这时只能看崩溃标记（见 ClassifyUIExit）。
+- (void)watchAdoptedUI:(pid_t)pid {
     __weak Agent *weak = self;
-    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT,
-                                                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
-    dispatch_source_set_event_handler(src, ^{ [weak onMain:@[@(pid), @NO]]; });
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    int kq = WatchExitStatus(pid);
+    if (kq >= 0) {
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)kq, 0, q);
+        __block BOOL fired = NO;
+        dispatch_source_set_event_handler(src, ^{
+            int sig = -1;
+            if (fired || !ReadExitSignal(kq, &sig)) return;
+            fired = YES;
+            [weak onMain:@[@(pid), @(sig)]];
+        });
+        dispatch_source_set_cancel_handler(src, ^{ close(kq); });
+        dispatch_resume(src);
+        _uiWatch = src;
+        return;
+    }
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT, q);
+    dispatch_source_set_event_handler(src, ^{ [weak onMain:@[@(pid), @(-1)]]; });
     dispatch_resume(src);
     _uiWatch = src;
     // 进程可能在登记之前就已经退出了
-    if (kill(pid, 0) != 0 && errno == ESRCH) [self uiExited:pid crashed:NO];
+    if (kill(pid, 0) != 0 && errno == ESRCH) [self uiExited:pid signal:-1];
 }
 
 - (void)uiReady:(NSNotification *)n {
@@ -1072,6 +1114,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
         _haveUIAttention = YES;
         _uiState = [u[@"attention"] intValue];
     }
+    _smartScanRunning = [u[@"smartScan"] boolValue];
     if (u[@"risky"] && [u[@"risky"] intValue] >= 0) _risky = [u[@"risky"] intValue];
     if (u[@"security"] && [u[@"security"] intValue] >= 0) _securityIssues = [u[@"security"] intValue];
     _show = [u[@"show"] boolValue];
@@ -1115,9 +1158,19 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     u = [self verifiedLate:n];
     if (!u || _terminating) return;
     // 比「界面已退出」晚到：交接在这里才算完成
-    uint64_t gen = [u[@"gen"] isKindOfClass:NSNumber.class] ? [u[@"gen"] unsignedLongLongValue] : 0;
+    uint64_t gen = [self generationIn:u];
+    if (_exitPending && _pendingPid == _lastPid) {
+        // 还在等这个界面的消息：就当它退出前说过了（交接、重新打开都在 finishUIExit 里做）
+        _relaunchAfterUI = YES;
+        [self resolvePendingExit:gen announced:YES];
+        return;
+    }
     if (gen && [self takeHistoryBackFrom:_lastPid generation:gen]) { _stampPid = _lastPid; _stampGen = gen; }
     [self launchUI:@[@"--main"]];
+}
+
+- (uint64_t)generationIn:(NSDictionary *)u {
+    return [u[@"gen"] isKindOfClass:NSNumber.class] ? [u[@"gen"] unsignedLongLongValue] : 0;
 }
 
 /// 界面在 exiting / relaunch 里报来交接的戳（两个文件都写好了）。
@@ -1131,10 +1184,23 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 /// 界面闲着要退出了：程序坞图标马上交回 agent；界面在前台的话，前台也交给 agent（菜单换成 agent 的小菜单）。
 - (void)uiExiting:(NSNotification *)n {
     NSDictionary *u = [self verified:n];
-    if (!u) return;
-    [self noteHandoff:u from:_uiPid];
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    if ([u[@"active"] boolValue]) [NSApp activate];
+    if (u) {
+        [self noteHandoff:u from:_uiPid];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if ([u[@"active"] boolValue]) [NSApp activate];
+        return;
+    }
+    // 比「界面已退出」晚到（和 relaunch、quitAll 一样宽限 3 秒，只认刚退出的那个会话）：交接在这里才算完成
+    u = [self verifiedLate:n];
+    if (!u || _terminating) return;
+    uint64_t gen = [self generationIn:u];
+    if (_exitPending && _pendingPid == _lastPid) {
+        [self resolvePendingExit:gen announced:YES];
+        if ([u[@"active"] boolValue]) [NSApp activate];
+        return;
+    }
+    // 已经不等了（晚了半秒以上）：只要还没拉起新的界面，交接照收
+    if (gen && !_stampPid && [self takeHistoryBackFrom:_lastPid generation:gen]) { _stampPid = _lastPid; _stampGen = gen; }
 }
 
 /// 界面退出的消息交给主线程。不经过主队列（dispatch main queue）：退出（⌘Q）可能是在主队列的回调里发起的，
@@ -1145,31 +1211,31 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 }
 
 - (void)uiExitedNote:(NSArray *)args {
-    [self uiExited:[args[0] intValue] crashed:[args[1] boolValue]];
+    [self uiExited:[args[0] intValue] signal:[args[1] intValue]];
 }
 
-- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {
+/// sig：界面被哪个信号结束（0：正常退出；-1：拿不到退出状态）。
+- (void)uiExited:(pid_t)pid signal:(int)sig {
     if (!_uiPid || pid != _uiPid) return;
     // 交接完成了没有（界面报来了戳）：没完成的话存下的文件都不收，也不让下一个界面读 session.state
     BOOL handoffDone = _exitingPid == pid && _exitingGen > 0;
     uint64_t handoffGen = _exitingGen;
     _exitingPid = 0; _exitingGen = 0;
     _stampPid = 0; _stampGen = 0;
-    // 界面不是好好退出的：自己拉起的界面看退出原因（被信号结束）；界面重新拉起了 agent 时（不是子进程，拿不到退出原因）
-    // 看它退出前有没有说过（闲着退出、用户选了退出、换语言重新打开）。
-    // 这时只有它留下了签过名的崩溃标记才当作崩溃（照旧留着）；没有标记的是被强制退出的（活动监视器的「强制退出」、
-    // kill -9）：和以前强制退出 MacPulse 一样，整个应用都退出，存下的状态不留
+    // 界面怎么退出的（见 ClassifyUIExit）：拿得到退出状态时（自己拉起的看 NSTask，--adopt-ui 时看 kqueue），
+    // 被 SIGKILL 以外的信号结束都算崩溃（栈溢出在别的线程上时留不下崩溃标记）；SIGKILL 又没有标记的是被强制退出
+    // （活动监视器的「强制退出」、kill -9）：和以前强制退出 MacPulse 一样，整个应用都退出，存下的状态不留。
+    // 拿不到退出状态时只看崩溃标记和它退出前说过没有（闲着退出、用户选了退出、换语言重新打开）。
+    // 正常退出却还没说一声的：交接消息可能比「进程已退出」晚到（例如 agent 正好被暂停了一下），先等一会儿再定
     BOOL announced = handoffDone || _quitAfterUI || _relaunchAfterUI;
-    BOOL abnormal = _uiTask ? crashed : !announced;
-    BOOL uiCrashed = NO;
-    if (abnormal && !_quitAfterUI) {
-        if ([self takeUICrashMarker:pid]) uiCrashed = YES;
-        else _quitAfterUI = YES;
-    }
-    BOOL quickCrash = uiCrashed && NowMs() - _uiLaunchedAt < 5000;
+    BOOL marker = [self takeUICrashMarker:pid];
+    UIExitKind kind = ClassifyUIExit(sig, announced, marker);
+    if (_testHooks) fprintf(stderr, "[agent] ui %d exited: signal=%d announced=%d marker=%d kind=%d\n", pid, sig, announced, marker, (int)kind);
+    if (kind == UIExitForceQuit) _quitAfterUI = YES;
+    BOOL quickCrash = kind == UIExitCrashed && !_quitAfterUI && NowMs() - _uiLaunchedAt < 5000;
     if (quickCrash) _lastQuickCrash = NowMs();
     if (_uiWatch) { dispatch_source_cancel(_uiWatch); _uiWatch = nil; }
-    // 记下这个会话：它退出前发的 quitAll / relaunch 可能还在路上
+    // 记下这个会话：它退出前发的 exiting / quitAll / relaunch 可能还在路上
     _lastPid = _uiPid;
     memcpy(_lastSkey, _skey, KEY_BYTES);
     _lastRecvSeq = _recvSeq;
@@ -1179,18 +1245,59 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _uiReady = NO;
     _haveUIAttention = NO;
     _haveUIValues = NO;
+    _smartScanRunning = NO;
     _panelOpen = NO;
     _pendingToggle = nil; _pendingMain = NO; _pendingActivate = NO; _pendingSettings = NO; _pendingRun = nil;
     _item.button.highlighted = NO;
     // 界面写到一半的状态文件（崩溃时）不留
     [self removeTempFiles];
     if (_quitAfterUI) {
-        [self removeSessionFiles];
-        if (_terminating) [NSApp replyToApplicationShouldTerminate:YES];
-        else [NSApp terminate:nil];
+        [self quitWithUI];
         return;
     }
-    if (handoffDone && [self takeHistoryBackFrom:pid generation:handoffGen]) { _stampPid = pid; _stampGen = handoffGen; }
+    if (kind == UIExitWaitThenClean || kind == UIExitWaitThenQuit) {
+        _exitPending = YES;
+        _pendingPid = pid;
+        _pendingQuit = kind == UIExitWaitThenQuit;
+        // 用 run loop 的定时器，不用主队列（理由见 onMain:）
+        __weak Agent *weak = self;
+        _exitTimer = [NSTimer timerWithTimeInterval:UI_EXIT_GRACE repeats:NO block:^(NSTimer *timer) {
+            [weak resolvePendingExit:0 announced:NO];
+        }];
+        for (NSRunLoopMode mode in @[NSRunLoopCommonModes, NSModalPanelRunLoopMode])
+            [NSRunLoop.mainRunLoop addTimer:_exitTimer forMode:mode];
+        return;
+    }
+    [self finishUIExit:pid generation:handoffDone ? handoffGen : 0 quickCrash:quickCrash];
+}
+
+/// 界面退出时没说一声，等到了晚到的 exiting / relaunch（announced，gen 是它报来的戳），或者等不到了。
+/// 等不到、又拿不到退出状态时当作被强制退出：整个应用一起退出（等的期间要拉起的界面也不拉了）。
+- (void)resolvePendingExit:(uint64_t)gen announced:(BOOL)announced {
+    if (!_exitPending) return;
+    if (_testHooks) fprintf(stderr, "[agent] pending exit resolved: announced=%d gen=%llu\n", announced, (unsigned long long)gen);
+    _exitPending = NO;
+    [_exitTimer invalidate];
+    _exitTimer = nil;
+    if (!announced && _pendingQuit) {
+        _deferredLaunch = nil;
+        _quitAfterUI = YES;
+        [self quitWithUI];
+        return;
+    }
+    [self finishUIExit:_pendingPid generation:gen quickCrash:NO];
+}
+
+/// 界面退出、要整个应用一起退出（用户选了退出、界面被强制退出）：存下的状态不留。
+- (void)quitWithUI {
+    [self removeSessionFiles];
+    if (_terminating) [NSApp replyToApplicationShouldTerminate:YES];
+    else [NSApp terminate:nil];
+}
+
+/// 界面退出后 agent 接着跑：收下交接（gen：界面报来的戳，0 表示没完成交接），程序坞图标、菜单、采样交回 agent。
+- (void)finishUIExit:(pid_t)pid generation:(uint64_t)gen quickCrash:(BOOL)quickCrash {
+    if (gen && [self takeHistoryBackFrom:pid generation:gen]) { _stampPid = pid; _stampGen = gen; }
     // 界面退出了，程序坞图标交回 agent（和以前一样，MacPulse 一直在程序坞里）
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     BOOL wasChinese = gChinese;
@@ -1204,6 +1311,10 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
         _relaunchAfterUI = NO;
         if (!quickCrash) [self launchUI:@[@"--main"]];
     }
+    // 等的期间点了图标、打开主窗口等：现在拉起来
+    NSArray<NSString *> *deferred = _deferredLaunch;
+    _deferredLaunch = nil;
+    if (deferred) [self launchUI:deferred];
 }
 
 - (void)removeTempFiles {

@@ -99,7 +99,7 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
     #expect(relaunch.contains("_relaunchAfterUI = YES;") && relaunch.contains("[self ack];"))
     #expect(relaunch.contains("[self verifiedLate:n]") && relaunch.contains(#"[self launchUI:@[@"--main"]]"#))
     // 界面退出时记下这个会话（进程号、消息密钥、序号）宽限 3 秒
-    let exited = try body(of: "- (void)uiExited:(pid_t)pid crashed:(BOOL)crashed {", in: agent, length: 2400)
+    let exited = try body(of: "- (void)uiExited:(pid_t)pid signal:(int)sig {", in: agent, length: 3400)
     #expect(exited.contains("_lastPid = _uiPid;") && exited.contains("memcpy(_lastSkey, _skey, KEY_BYTES);"))
     #expect(exited.contains("_lastUntil = NowMs() + 3000;"))
     let late = try body(of: "- (NSDictionary *)verifiedLate:(NSNotification *)n {", in: agent, length: 300)

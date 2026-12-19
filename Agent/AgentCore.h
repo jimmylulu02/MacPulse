@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CORE_KEY_BYTES 32
@@ -100,6 +102,11 @@ static void CrashSignalHandler(int sig) {
 }
 
 /// 登记崩溃信号的处理函数，标记写到 dir 里的 name。栈溢出时原来的栈用不了，处理函数在单独的栈上运行。
+/// 限制：sigaltstack 是按线程的，这里只给调用它的线程（主线程）装了备用栈。别的线程（GCD 的工作线程等）栈溢出时，
+/// 处理函数没有栈可用，进程直接死掉、留不下标记。所以标记只是「确实崩溃了」的证据，不是唯一的判断：
+/// agent 拿得到界面的退出状态时（自己拉起的界面看 NSTask，--adopt-ui 时用 kqueue 的 NOTE_EXITSTATUS），
+/// 被 SIGKILL 以外的信号结束一律当作崩溃（见 ClassifyUIExit）；只有拿不到退出状态时才只看标记。
+/// 不给每个线程都装：GCD 的线程不经过我们的代码创建，每个线程再多 64 KB 也不值得。
 static __attribute__((unused)) void InstallCrashHandlersNamed(int dir, const char *name) {
     SetCrashMarkerFile(dir, name);
     static char altStack[64 * 1024];
@@ -115,5 +122,54 @@ static __attribute__((unused)) void InstallCrashHandlersNamed(int dir, const cha
 
 /// agent：写 agent.crash。
 static __attribute__((unused)) void InstallCrashHandlers(int dir) { InstallCrashHandlersNamed(dir, "agent.crash"); }
+
+#pragma mark 界面怎么退出的
+
+/// 界面进程退出后 agent 怎么做。
+typedef enum {
+    UIExitClean = 0,        // 好好退出的（闲着退出、换语言、用户选了退出）：照常
+    UIExitCrashed,          // 崩溃了：agent 留着（菜单栏图标不消失），状态不收
+    UIExitForceQuit,        // 被强制退出（活动监视器的「强制退出」、kill -9）：整个应用一起退出
+    UIExitWaitThenClean,    // 正常退出了却还没说一声：交接消息可能比「进程已退出」晚到，等一会儿再定交接；等不到也照常
+    UIExitWaitThenQuit,     // 不知道怎么退出的、也没说一声、没有崩溃标记：等一会儿晚到的 exiting；等不到当作被强制退出
+} UIExitKind;
+
+/// exitSignal：界面被哪个信号结束（0：正常退出；-1：拿不到退出状态）。announced：退出前说过（exiting 带戳、quitAll、relaunch）。
+/// hasMarker：留下了对得上的 ui.crash。
+/// 拿得到退出状态时不只看标记：栈溢出在别的线程上时留不下标记（见 InstallCrashHandlersNamed）。
+/// SIGKILL 是「强制退出」用的信号，进程自己收不到，只有带着标记时才算崩溃。
+static __attribute__((unused)) UIExitKind ClassifyUIExit(int exitSignal, int announced, int hasMarker) {
+    if (exitSignal > 0) {
+        if (exitSignal != SIGKILL) return UIExitCrashed;
+        return hasMarker ? UIExitCrashed : UIExitForceQuit;
+    }
+    if (exitSignal == 0) return announced ? UIExitClean : UIExitWaitThenClean;
+    if (hasMarker) return UIExitCrashed;
+    return announced ? UIExitClean : UIExitWaitThenQuit;
+}
+
+/// 用 kqueue 等一个进程退出并拿到退出状态（NOTE_EXITSTATUS；不是它的父进程时，同一个用户、能给它发信号也拿得到）。
+/// 返回 kqueue 描述符（O_CLOEXEC），进程已经不在了或系统不给时返回 -1（调用方退回不带退出状态的办法）。
+static __attribute__((unused)) int WatchExitStatus(pid_t pid) {
+    int kq = kqueue();
+    if (kq < 0) return -1;
+    fcntl(kq, F_SETFD, FD_CLOEXEC);
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT | NOTE_EXITSTATUS, 0, NULL);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) != 0) { close(kq); return -1; }
+    return kq;
+}
+
+/// 从 WatchExitStatus 的 kqueue 里取退出事件（不等）：返回 1 并填好 exitSignal（0：正常退出；被信号结束时是信号；
+/// 系统没给退出状态时 -1）；还没有事件时返回 0。
+static __attribute__((unused)) int ReadExitSignal(int kq, int *exitSignal) {
+    struct kevent out;
+    struct timespec zero = { 0, 0 };
+    if (kevent(kq, NULL, 0, &out, 1, &zero) != 1 || out.filter != EVFILT_PROC || !(out.fflags & NOTE_EXIT)) return 0;
+    if (!(out.fflags & NOTE_EXITSTATUS)) { *exitSignal = -1; return 1; }
+    int status = (int)out.data;
+    *exitSignal = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    return 1;
+}
 
 #endif

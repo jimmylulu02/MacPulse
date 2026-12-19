@@ -392,10 +392,11 @@ final class UninstallerModel {
               let oldID = s.previousApp?.bundleIdentifier, let newID = selectedApp?.bundleIdentifier, oldID == newID
         else { return }
         // 按路径带勾选之前先核对身份：这个路径上现在已经不是当时那个文件 / 目录了（或当时没记下身份），
-        // 不照搬之前的勾选，也不按新项目默认勾上（宁可让用户重新勾）
+        // 不照搬之前的勾选（手动勾的不带过去），当作新出现的项目：按这次重新算的默认规则（isExclusive 等，
+        // 用的是现在的身份）勾。例如应用原子改写了自己的偏好设置文件，默认勾的照旧勾着
         let changed = Set(s.ids.filter { id in s.identities[id] == nil || s.identities[id] != leftoverIdentities[id] })
         leftoverSelection = Self.carriedSelection(
-            previousIDs: s.ids, previousSelection: s.selection.subtracting(changed),
+            previousIDs: s.ids.subtracting(changed), previousSelection: s.selection.subtracting(changed),
             newIDs: Set(leftovers.map(\.id)), newDefaults: leftoverSelection, sharedData: sharedIdentifierWarning)
     }
 
@@ -485,6 +486,19 @@ final class UninstallerModel {
 
     var removalSize: UInt64 {
         (selectedApp?.size ?? 0) + leftovers.filter { leftoverSelection.contains($0.id) }.reduce(0) { $0 + $1.size }
+    }
+
+    /// 测试可替换：现在有没有这个 bundle id 的应用在运行（任何一份拷贝）。
+    @ObservationIgnored var isBundleIDRunning: (String) -> Bool = { id in
+        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == id }
+    }
+
+    /// 删残留的那一刻，要卸载的应用（按 bundle id，任何一份拷贝）没在运行：它不会再改写自己的文件，
+    /// 扫描后被它改写过的普通文件可以按现在的样子删（见 leftoverRemovalPlan）。
+    /// 读不到 bundle id 的只认「刚才由 MacPulse 请它退出、这一份也确实不在跑了」。
+    func targetNotRunning(_ app: InstalledApp, quitByUs: Bool) -> Bool {
+        if let id = app.bundleIdentifier { return !isBundleIDRunning(id) }
+        return quitByUs && runningInstances(of: app).isEmpty
     }
 
     /// 只认这一份应用包正在运行的实例（同一 bundle id 的另一份拷贝不算）。
@@ -588,11 +602,12 @@ final class UninstallerModel {
     /// 残留删除前的最后核对（在后台、紧挨着删除之前）。返回要删的、它们现在的身份（删除时每一项再核对一次），和不删的原因。
     /// - 现在装着的另一个应用的 id 对得上这项的名字（例如卸载 com.x.app 时的 com.x.app.helper 是另一个应用的）：不删。
     /// - 现在还装着同 id 的另一份拷贝、点「卸载」时又没显示过提醒：一项都不删。
-    /// - 扫描时没记下身份、文件已经不在了、换成了别的东西：不删。只有一种例外：这个应用是刚才由 MacPulse 请它退出的，
-    ///   它退出时会改写自己的偏好设置之类的普通文件（大小、修改时间，原子写入时连 inode 都会变）；
-    ///   同一个卷上、还是普通文件的，按退出后的样子删（目录、类型变了的照样不删）。
+    /// - 扫描时没记下身份、文件已经不在了、换成了别的东西：不删。只有一种例外：删的这一刻这个应用（按 bundle id）
+    ///   没在运行（appNotRunning；不管是 MacPulse 请它退出的，还是用户选好之后自己退出的）。应用退出时会改写自己的
+    ///   偏好设置之类的普通文件（大小、修改时间，原子写入时连 inode 都会变）；同一个卷上、同一个路径上还是普通文件的，
+    ///   按现在的样子删（这里记下现在的身份，删的时候再核对一次）。目录换过了、成了符号链接、类型变了的照样不删。
     nonisolated static func leftoverRemovalPlan(_ urls: [URL], scanned: [String: FileIdentity], app: InstalledApp, appPath: String,
-                                                installed: [InstalledIdentifier], sharedWarningAcknowledged: Bool, appWasQuit: Bool,
+                                                installed: [InstalledIdentifier], sharedWarningAcknowledged: Bool, appNotRunning: Bool,
                                                 identityOf: (URL) -> FileIdentity? = FileIdentity.of)
         -> (keep: [URL], expected: [String: FileIdentity], refused: [RemovalFailure]) {
         let others = installed.map(\.identifier).filter { $0 != app.bundleIdentifier }
@@ -615,8 +630,9 @@ final class UninstallerModel {
                 continue
             }
             let regular = UInt16(S_IFREG)
-            let rewrittenByQuit = appWasQuit && scanned[url.path].map { $0.type == regular && now.type == regular && $0.device == now.device } == true
-            guard let then = scanned[url.path], then == now || rewrittenByQuit else {
+            let rewrittenByApp = appNotRunning
+                && scanned[url.path].map { $0.type == regular && now.type == regular && $0.device == now.device } == true
+            guard let then = scanned[url.path], then == now || rewrittenByApp else {
                 refused.append(RemovalFailure(url: url, reason: L("文件在扫描后已更改，请重新扫描", "The file changed after the scan. Scan again.")))
                 continue
             }
@@ -647,9 +663,11 @@ final class UninstallerModel {
             let inventory = self.inventory
             let scanned = job.leftoverIdentities
             let acknowledged = job.sharedWarningAcknowledged
+            // 紧挨着删之前看应用在不在跑（用户自己退出的也算），在跑的话被它改写过的文件不删
+            let notRunning = targetNotRunning(app, quitByUs: appWasQuit)
             let plan = await Task.detached(priority: .userInitiated) {
                 Self.leftoverRemovalPlan(urls, scanned: scanned, app: app, appPath: appPath, installed: await inventory.installedIdentifiers(),
-                                         sharedWarningAcknowledged: acknowledged, appWasQuit: appWasQuit)
+                                         sharedWarningAcknowledged: acknowledged, appNotRunning: notRunning)
             }.value
             let second = await FileIdentity.verifiedRemove(plan.keep, expected: plan.expected, mode: .moveToTrash)
             result = merge(first, second.adding(failures: plan.refused))
@@ -916,7 +934,7 @@ extension UninstallerModel {
         lastRemoval = s.lastRemoval?.result
         lastRemovedAppName = s.lastRemovedAppName
         // 选中应用的残留不照搬存下来的清单（清单可能已过时）：和「重新读取」一样重新找一遍、重新记身份，
-        // 用户之前的勾选按同样的规则带过来，只带给身份和存下时一样的项目（同一路径上换了东西的不勾）
+        // 用户之前的勾选按同样的规则带过来，只带给身份和存下时一样的项目（同一路径上换了东西的按默认规则重新勾）
         if let id = s.selectedID, let app = apps.first(where: { $0.id == id }) {
             let carry = CarrySnapshot(appID: id, previousApp: app, ids: Set(s.leftovers.map(\.leftover.id)),
                                       selection: Set(s.leftoverSelection), hadLeftovers: true,

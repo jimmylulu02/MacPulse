@@ -86,9 +86,9 @@ for path in MacPulse.app MacPulse.app.stage MacPulse.app.new MacPulse.app.old Ma
     exit 1
   fi
 done
-# 上一次在换新包的那一瞬间被打断（旧的已挪开、新的还没放进来）：先把旧的放回去
-if [ ! -e MacPulse.app ] && [ -d MacPulse.app.old ]; then mv ./MacPulse.app.old ./MacPulse.app; fi
-if [ ! -e MacPulse.app.dSYM ] && [ -d MacPulse.app.dSYM.old ]; then mv ./MacPulse.app.dSYM.old ./MacPulse.app.dSYM; fi
+# 上一次在换新包的那一瞬间被打断（旧的已挪开、新的还没放完）：应用包和 dSYM 一起放回旧的一套，
+# 再核对两样的 UUID 一样（见 scripts/recover_swap.sh；在当前这个已核对过的目录里做）
+bash "$ROOT/scripts/recover_swap.sh"
 
 # 正式版按体积优化：-Osize + 整个程序一起做链接时优化（LTO），再去掉符号表。
 # 程序文件从 6.2 MB 降到约 1.7 MB，界面和功能不变。

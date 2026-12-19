@@ -471,6 +471,8 @@ final class AgentBridge {
                 AgentLink.timing("state: panel=\(StatusPanelController.shared.isOpen) key=\(StatusPanelController.shared.isKey) active=\(NSApp.isActive) hidden=\(NSApp.isHidden) policy=\(NSApp.activationPolicy().rawValue) windows=\(windows) history=\(AppModel.shared.history.count) selection=\(AppModel.shared.selection?.rawValue ?? "-")")
             }
             observeUnsigned("test.selectJunk") { AppModel.shared.selection = .junk }
+            // 智能扫描（只扫描，不清理）：看 agent 菜单里的「智能扫描」在扫描时变灰
+            observeUnsigned("test.smartScan") { AgentBridge.perform(.smartScan) }
             observeUnsigned("test.closeAll") {
                 StatusPanelController.shared.close(reason: "test")
                 for w in NSApp.windows where w.isVisible && !(w is StatusPanelWindow) { w.performClose(nil) }
@@ -622,6 +624,8 @@ final class AgentBridge {
             "show": prefs.showMenuBarExtra,
             "metric": metric,
             "interval": prefs.refreshInterval,
+            // agent 菜单里的「智能扫描」在扫描时变灰（和界面自己的菜单一样）
+            "smartScan": model.smartScan == .running,
         ]
         // 「需要注意」的项数要等第一次完整采样、安全检查都有了结果才报：刚启动时还没算出来，报 0 会让菜单栏图标
         // 先闪回正常的样子。没报之前 agent 用它自己算的（它一直在采样、启动时查过安全设置）

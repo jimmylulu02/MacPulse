@@ -106,7 +106,7 @@ enum LaunchItems {
 
     /// 文件现在读出来的 Label（按列表规则）还和列表里那一项一样吗。文件读不了也算不一样。
     static func labelStillMatches(_ item: LaunchItem) -> Bool {
-        guard let data = try? Data(contentsOf: item.plistURL),
+        guard let data = readRegularFile(item.plistURL),
               let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         else { return false }
         return listedLabel(of: item.plistURL, settings: settings) == item.label
@@ -114,8 +114,31 @@ enum LaunchItems {
 
     /// 文件现在的内容还和扫描时读到的一样吗（SHA-256）。扫描时没有记下（nil）、文件读不了都算不一样。
     static func contentStillMatches(_ item: LaunchItem) -> Bool {
-        guard let expected = item.contentDigest, let data = try? Data(contentsOf: item.plistURL) else { return false }
+        guard let expected = item.contentDigest, let data = readRegularFile(item.plistURL) else { return false }
         return digest(of: data) == expected
+    }
+
+    /// 启动项配置文件最大读多少（正常的 plist 只有几 KB）。
+    static let readLimit = 1 << 20
+
+    /// 读一个启动项配置文件：不跟随符号链接，带 O_NONBLOCK 打开（核对类型之前被换成 FIFO 的不会卡在 open 上），
+    /// 打开后用 fstat 核对是普通文件、不超过 limit，再从同一个描述符读（核对和读的是同一个文件）。否则 nil。
+    static func readRegularFile(_ url: URL, limit: Int = readLimit) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0, st.st_size <= off_t(limit) else { return nil }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while data.count <= limit {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n < 0 { if errno == EINTR { continue }; return nil }
+            if n == 0 { break }
+            data.append(contentsOf: buffer[0..<n])
+        }
+        // 读的时候文件又被写大了：超过上限的不要
+        return data.count <= limit ? data : nil
     }
 
     /// 内容的 SHA-256（十六进制小写）。
@@ -127,7 +150,7 @@ enum LaunchItems {
 
     /// 读 plist 里的 Label；没有或读不到为 nil。
     static func plistLabel(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url),
+        guard let data = readRegularFile(url),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return nil }
         return dict["Label"] as? String
@@ -166,7 +189,7 @@ enum LaunchItems {
     }
 
     private static func load(plist: URL, scope: LaunchItemScope) -> LaunchItem? {
-        guard let data = try? Data(contentsOf: plist),
+        guard let data = readRegularFile(plist),
               let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         else { return nil }
 
