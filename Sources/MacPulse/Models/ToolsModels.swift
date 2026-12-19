@@ -465,7 +465,9 @@ extension AIQuotaModel {
     func restoreSession(answered: [String: Date], refreshedForReset reset: [String: Date], now: Date = Date()) {
         let current = clock()
         for (raw, date) in answered {
-            guard let provider = AIProvider(rawValue: raw), answeredAt[provider] == nil else { continue }
+            // 只给有结果可显示的来源恢复节流（结果来自偏好设置里存的上次额度）。上次查到的是「没装」之类的失败时
+            // 结果不存，这里也就没有结果：恢复了节流，页面会一直显示「查询中」却不查，所以不恢复，打开页面时照常查
+            guard let provider = AIProvider(rawValue: raw), answeredAt[provider] == nil, results[provider] != nil else { continue }
             // 时间在将来（改过系统时间）就不认，照常查
             let ago = now.timeIntervalSince(date)
             guard ago >= 0, ago.isFinite else { continue }

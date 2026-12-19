@@ -1,3 +1,4 @@
+import CommonCrypto
 import Darwin
 import Foundation
 import Security
@@ -58,8 +59,9 @@ enum LaunchItems {
         else { throw RemovalError.notUserAgent }
         guard item.plistURL.pathExtension.lowercased() == "plist", isRegularFile(item.plistURL)
         else { throw RemovalError.unusualFile }
-        // 列表读出之后，同一路径可能被更新器写成了别的启动项：按列表时的同一规则再读一次，对不上就停
-        guard labelStillMatches(item) else { throw RemovalError.changed }
+        // 列表读出之后，同一路径可能被更新器写成了别的启动项：按列表时的同一规则再读一次，对不上就停；
+        // Label 一样但内容变了（例如换了程序）也停：和扫描时读到的内容逐字节一样才继续
+        guard labelStillMatches(item), contentStillMatches(item) else { throw RemovalError.changed }
         // 没有 Label 的 plist launchd 加载不了，不会有对应的服务，直接移到废纸篓
         let hasLabel = plistLabel(at: item.plistURL) != nil
         if hasLabel, !isValidLabel(item.label) { throw RemovalError.unusualFile }
@@ -82,7 +84,7 @@ enum LaunchItems {
         }
         guard !isSymlink(library), !isSymlink(agentsURL),
               canonicalPath(item.plistURL.deletingLastPathComponent()) == canonicalPath(agentsURL),
-              identity(of: item.plistURL) == before
+              identity(of: item.plistURL) == before, contentStillMatches(item)
         else { throw RemovalError.changed }
         let result = await Cleaner.remove([item.plistURL], mode: .moveToTrash)
         if let failure = result.failures.first {
@@ -108,6 +110,19 @@ enum LaunchItems {
               let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         else { return false }
         return listedLabel(of: item.plistURL, settings: settings) == item.label
+    }
+
+    /// 文件现在的内容还和扫描时读到的一样吗（SHA-256）。扫描时没有记下（nil）、文件读不了都算不一样。
+    static func contentStillMatches(_ item: LaunchItem) -> Bool {
+        guard let expected = item.contentDigest, let data = try? Data(contentsOf: item.plistURL) else { return false }
+        return digest(of: data) == expected
+    }
+
+    /// 内容的 SHA-256（十六进制小写）。
+    static func digest(of data: Data) -> String {
+        var out = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        data.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG($0.count), &out) }
+        return out.map { String(format: "%02x", $0) }.joined()
     }
 
     /// 读 plist 里的 Label；没有或读不到为 nil。
@@ -172,7 +187,7 @@ enum LaunchItems {
 
         return LaunchItem(label: label, plistURL: plist, scope: scope, programPath: programPath,
                           programExists: exists, runAtLoad: settings["RunAtLoad"] as? Bool ?? false,
-                          keepAlive: keepAlive, signature: signature, risks: risks)
+                          keepAlive: keepAlive, signature: signature, risks: risks, contentDigest: digest(of: data))
     }
 
     static func checkSignature(_ url: URL) -> CodeSignature {

@@ -15,11 +15,24 @@ private func position(of needle: String, in text: String) -> String.Index? {
     let script = try buildScript()
     let sign = try #require(position(of: "codesign --force --sign -", in: script))
     // 在 APFS 上 ditto 默认克隆文件，什么也不压缩：必须 --noclone
-    let compress = try #require(position(of: "ditto --noclone --hfsCompression \"$STAGE\" \"$APP\"", in: script))
-    let verify = try #require(position(of: "codesign --verify --strict \"$APP\"", in: script))
+    let compress = try #require(position(of: "ditto --noclone --hfsCompression \"$STAGE\" \"$NEW\"", in: script))
+    let verify = try #require(position(of: "if ! codesign --verify --strict \"$NEW\"; then", in: script))
     // 签名会重写程序文件（写出来不压缩），所以先签名、再压缩、最后核对签名
     #expect(sign < compress && compress < verify)
     #expect(script.contains("compressed"))
+}
+
+/// 新的应用包压缩、核对签名都通过了，才删掉上一次打好的：中途失败时旧的原样留着。
+@Test func buildScriptKeepsTheOldBundleUntilTheNewOneVerifies() throws {
+    let script = try buildScript()
+    let verify = try #require(position(of: "if ! codesign --verify --strict \"$NEW\"; then", in: script))
+    let compressedCheck = try #require(position(of: "if [[ \"$FLAGS_LINE\" != *compressed* ]]; then", in: script))
+    let removeOld = try #require(position(of: "rm -rf \"./$APP\"\nmv \"$NEW\" \"$APP\"", in: script))
+    #expect(compressedCheck < removeOld && verify < removeOld)
+    // 旧的只在这一处删
+    #expect(script.components(separatedBy: "rm -rf \"./$APP\"").count == 2)
+    // 新的暂存目录也不能是符号链接
+    #expect(script.contains("build/MacPulse.app.new") && script.contains("MacPulse.app.stage MacPulse.app.new"))
 }
 
 @Test func buildScriptDropsIntermediatesButKeepsSymbols() throws {

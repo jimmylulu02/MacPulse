@@ -35,7 +35,7 @@ if [ "$CLEAN" = 1 ] && [ -L .build ]; then
   echo "拒绝继续：.build 是符号链接，--clean-build 不删它。" >&2
   exit 1
 fi
-for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.dSYM build/obj build/MacPulseAgent build/AppIcon.iconset \
+for path in build build/MacPulse.app build/MacPulse.app.stage build/MacPulse.app.new build/MacPulse.app.dSYM build/obj build/MacPulseAgent build/AppIcon.iconset \
             Resources Resources/AppIcon.icns; do
   if [ -L "$path" ]; then
     echo "拒绝继续：$path 是符号链接，可能指向仓库外。请先移走它。" >&2
@@ -75,7 +75,7 @@ if [ "$(pwd -P)" != "$ROOT/build" ]; then
   exit 1
 fi
 BUILD_DIR="$(pwd -P)"
-for path in MacPulse.app MacPulse.app.stage MacPulse.app.dSYM MacPulse.app.dSYM.tmp obj MacPulseAgent AppIcon.iconset; do
+for path in MacPulse.app MacPulse.app.stage MacPulse.app.new MacPulse.app.dSYM MacPulse.app.dSYM.tmp obj MacPulseAgent AppIcon.iconset; do
   if [ -L "$path" ]; then
     echo "拒绝继续：build/$path 是符号链接。" >&2
     exit 1
@@ -135,9 +135,11 @@ rm -rf ./AppIcon.iconset
 
 APP=MacPulse.app
 STAGE=MacPulse.app.stage
+# 拼好、压缩、核对过签名的新应用包先放在这里，最后才换掉旧的：中途哪一步失败，上一次打好的 MacPulse.app 都原样留着
+NEW=MacPulse.app.new
 DSYM=MacPulse.app.dSYM
 # 旧版本留下的没去符号的整份程序（约 4.5 MB），现在改成更小的 dSYM
-rm -rf "./$STAGE" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
+rm -rf "./$STAGE" "./$NEW" "./$DSYM" "./$DSYM.tmp" ./MacPulse.symbols
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources/en.lproj" "$STAGE/Contents/Resources/zh-Hans.lproj"
 cp "$AGENT_BIN" "$STAGE/Contents/MacOS/MacPulse"
 rm -f "$AGENT_BIN"
@@ -191,18 +193,26 @@ PLIST
 # 先签里面的界面程序（用同一个标识），再签整个应用包
 codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID" "$STAGE/Contents/MacOS/MacPulseUI"
 codesign --force --sign - --timestamp=none "$STAGE"
-rm -rf "./$APP"
 if [ "$COMPRESS" = 1 ]; then
-  ditto --noclone --hfsCompression "$STAGE" "$APP"
+  ditto --noclone --hfsCompression "$STAGE" "$NEW"
   rm -rf "./$STAGE"
-  FLAGS_LINE="$(ls -lO "$APP/Contents/MacOS/MacPulseUI")"
+  FLAGS_LINE="$(ls -lO "$NEW/Contents/MacOS/MacPulseUI")"
   if [[ "$FLAGS_LINE" != *compressed* ]]; then
-    echo "拒绝继续：程序文件没有被压缩（这个磁盘可能不支持 APFS 透明压缩），可加 --no-compress。" >&2
+    rm -rf "./$NEW"
+    echo "拒绝继续：程序文件没有被压缩（这个磁盘可能不支持 APFS 透明压缩），可加 --no-compress。上一次打好的应用包没动。" >&2
     exit 1
   fi
 else
-  mv "$STAGE" "$APP"
+  mv "$STAGE" "$NEW"
 fi
+if ! codesign --verify --strict "$NEW"; then
+  rm -rf "./$NEW"
+  echo "拒绝继续：新打好的应用包签名核对没通过。上一次打好的应用包没动。" >&2
+  exit 1
+fi
+# 新的都核对过了，才换掉旧的
+rm -rf "./$APP"
+mv "$NEW" "$APP"
 codesign --verify --strict "$APP"
 
 if [ "$CLEAN" = 1 ]; then

@@ -20,6 +20,8 @@ enum AgentLink {
         var panelFrame: NSRect?
         var t0: Double?
         var risky: Int?
+        /// agent 的小菜单里选的命令（见 MenuCommand），界面起来后照做。
+        var run: String?
 
         var isSplit: Bool { agentPID != nil }
 
@@ -36,6 +38,7 @@ enum AgentLink {
                 case "--panel": l.panelFrame = next().map { NSRectFromString($0) }.flatMap { $0.isEmpty ? nil : $0 }
                 case "--t0": l.t0 = next().flatMap { Double($0) }
                 case "--risky": l.risky = next().flatMap { Int($0) }.flatMap { $0 >= 0 ? $0 : nil }
+                case "--run": l.run = next().flatMap { MenuCommand(name: $0) != nil ? $0 : nil }
                 default: break
                 }
                 i += 1
@@ -127,21 +130,29 @@ enum AgentLink {
         return Data(bytes)
     }
 
-    // MARK: agent 故意退出的标记
+    // MARK: agent 退出时留下的标记
 
     /// agent 被用户 ⌘Q（或从程序坞退出）时，退出前在缓存目录里留下的标记：「MPQ1」+ 进程号（4 字节，小端）+
     /// HMAC-SHA256（存储密钥）。格式和 Agent/MacPulseAgent.m 的 writeQuitMarker 一样（有测试核对）。
     static let quitMarkerName = "agent.quit"
+    /// agent 崩溃时（崩溃信号的处理函数里）留下的标记：「MPC1」+ 进程号 + HMAC，格式和 Agent/AgentCore.h 的 PrepareCrashMarker 一样。
+    /// 被强制退出（kill -9、活动监视器的「强制退出」）、正常退出时都没有这个标记。
+    static let crashMarkerName = "agent.crash"
 
-    static func quitMarker(pid: pid_t, key: Data) -> Data {
-        var data = Data("MPQ1".utf8)
+    static func quitMarker(pid: pid_t, key: Data) -> Data { marker("MPQ1", pid: pid, key: key) }
+    static func crashMarker(pid: pid_t, key: Data) -> Data { marker("MPC1", pid: pid, key: key) }
+
+    private static func marker(_ magic: String, pid: pid_t, key: Data) -> Data {
+        var data = Data(magic.utf8)
         withUnsafeBytes(of: Int32(pid).littleEndian) { data.append(contentsOf: $0) }
         data.append(MessageAuth.hmac(key: key, data))
         return data
     }
 
-    static func isQuitMarker(_ data: Data, pid: pid_t, key: Data) -> Bool {
-        let want = quitMarker(pid: pid, key: key)
+    static func isQuitMarker(_ data: Data, pid: pid_t, key: Data) -> Bool { sameBytes(data, quitMarker(pid: pid, key: key)) }
+    static func isCrashMarker(_ data: Data, pid: pid_t, key: Data) -> Bool { sameBytes(data, crashMarker(pid: pid, key: key)) }
+
+    private static func sameBytes(_ data: Data, _ want: Data) -> Bool {
         guard data.count == want.count else { return false }
         var d: UInt8 = 0
         for (a, b) in zip(data, want) { d |= a ^ b }
@@ -150,10 +161,12 @@ enum AgentLink {
 
     /// 刚退出的 agent（pid）是不是用户让它退出的。是的话顺手删掉标记。
     static func agentQuitOnPurpose(pid: pid_t, key: Data, directory: URL = cacheDirectory) -> Bool {
-        let url = directory.appendingPathComponent(quitMarkerName)
-        guard let data = SessionStore.readOwnedFile(url, limit: 64), isQuitMarker(data, pid: pid, key: key) else { return false }
-        unlink(url.path)
-        return true
+        SessionStore.takeOwnedFile(named: quitMarkerName, in: directory, limit: 64) { isQuitMarker($0, pid: pid, key: key) } != nil
+    }
+
+    /// 刚退出的 agent（pid）是不是崩溃了（只有这时才把它拉回来）。是的话顺手删掉标记。
+    static func agentCrashed(pid: pid_t, key: Data, directory: URL = cacheDirectory) -> Bool {
+        SessionStore.takeOwnedFile(named: crashMarkerName, in: directory, limit: 64) { isCrashMarker($0, pid: pid, key: key) } != nil
     }
 
     static func readAll(fd: Int32, timeoutMs: Int, limit: Int) -> Data {
@@ -315,6 +328,10 @@ final class AgentBridge {
     private var agentRelaunches: [Date] = []
     /// 因为闲着而退出（不是用户选了退出）：退出时不叫 agent 一起退。
     private(set) var exitingForIdle = false
+    /// 闲着退出的最后 0.15 秒里收到了 agent 的命令（打开面板、窗口等）。
+    private(set) var commandDuringIdleExit = false
+    /// 要界面做事的命令（收到后不能再闲着退出）。
+    nonisolated static let commandNames: Set<String> = ["toggle", "showMain", "showSettings", "activate", "run"]
     private var terminating = false
     /// 上一次存状态失败或状态存不下的时刻：一分钟内不再试，界面先留着。
     private var saveBlockedAt: Date?
@@ -354,6 +371,10 @@ final class AgentBridge {
         }
         observe("showMain") { _ in WindowOpener.openMain() }
         observe("showSettings") { _ in WindowOpener.showSettings() }
+        // agent 的小菜单里选了扫描、切换页面、帮助（界面闲着退出后菜单栏上只剩 agent 的菜单）
+        observe("run") { info in
+            if let name = info["command"] as? String, let command = MenuCommand(name: name) { AgentBridge.perform(command) }
+        }
         observe("activate") { _ in
             AgentBridge.shared.takeDock()
             NSApp.activate()
@@ -408,6 +429,7 @@ final class AgentBridge {
         if let frame = l.panelFrame { StatusPanelController.shared.open(statusFrame: frame, coldStart: true) }
         if l.main { WindowOpener.openMain() }
         if l.settings { WindowOpener.showSettings() }
+        if let name = l.run, let command = MenuCommand(name: name) { AgentBridge.perform(command) }
         if l.activate { NSApp.activate() }
         // 只开着面板时，用户从面板以外的地方把应用切到前台（例如从面板打开了窗口）也要接管程序坞图标
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -424,6 +446,11 @@ final class AgentBridge {
         timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         lifetimeTimer = timer
+    }
+
+    /// 照做 agent 交来的菜单命令（打开主窗口用 WindowOpener，和 agent 的「主窗口」一样）。
+    static func perform(_ command: MenuCommand) {
+        command.perform(model: AppModel.shared) { WindowOpener.openMain() }
     }
 
     /// 告诉 agent：界面起来了（谁占程序坞、面板开没开），并重新推一次菜单栏要显示的数。
@@ -446,6 +473,8 @@ final class AgentBridge {
                                                        expectedPath: AgentLink.agentExecutable, lastSeq: bridge.recvSeq)
             else { return }
             bridge.recvSeq = seq
+            // 闲着退出的最后 0.15 秒里收到的打开窗口、面板之类的命令：照做，并且不退出了（见 finishIdleExit）
+            if bridge.exitingForIdle, AgentBridge.commandNames.contains(name) { bridge.commandDuringIdleExit = true }
             handler(body)
         }
         relays.append(relay)
@@ -560,14 +589,9 @@ final class AgentBridge {
     /// 每半秒看一次：没有窗口（或应用被隐藏）、面板关着、没有长任务、状态存得下，连续 linger 秒后退出。
     /// 在前台但没有窗口也算闲着（菜单交回 agent 的小菜单）。
     private func lifetimeTick() {
-        let windows = NSApp.windows.filter { w in !(w is StatusPanelWindow) && (w.isVisible || w.isMiniaturized) }
+        guard !exitingForIdle else { return }
         let hidden = NSApp.isHidden
-        let panel = StatusPanelController.shared.isOpen
-        var reasons: [String] = []
-        if !windows.isEmpty && !hidden { reasons.append("windows: " + windows.map { "\(type(of: $0))" }.joined(separator: ",")) }
-        if panel { reasons.append("panel") }
-        if model.hasLongTask { reasons.append("long task") }
-        if Relaunch.requested { reasons.append("relaunching") }
+        var reasons = busyReasons()
         if reasons.isEmpty, let unsaved = unsavedReason { reasons.append(unsaved) }
         let reason = reasons.isEmpty ? "idle" + (NSApp.isActive ? " (active)" : "") + (hidden ? " (hidden)" : "") : reasons.joined(separator: "; ")
         if reason != lastReason { lastReason = reason; AgentLink.timing("lifetime: " + reason) }
@@ -575,6 +599,17 @@ final class AgentBridge {
         let since = idleSince ?? Date()
         idleSince = since
         if Date().timeIntervalSince(since) >= AgentLink.linger { exitForIdle() }
+    }
+
+    /// 现在不能闲着退出的原因：有窗口（应用没被隐藏）、面板开着、有长任务、正在换语言重新打开。
+    private func busyReasons() -> [String] {
+        let windows = NSApp.windows.filter { w in !(w is StatusPanelWindow) && (w.isVisible || w.isMiniaturized) }
+        var reasons: [String] = []
+        if !windows.isEmpty && !NSApp.isHidden { reasons.append("windows: " + windows.map { "\(type(of: $0))" }.joined(separator: ",")) }
+        if StatusPanelController.shared.isOpen { reasons.append("panel") }
+        if model.hasLongTask { reasons.append("long task") }
+        if Relaunch.requested { reasons.append("relaunching") }
+        return reasons
     }
 
     private func exitForIdle() {
@@ -586,6 +621,7 @@ final class AgentBridge {
             return
         }
         exitingForIdle = true
+        commandDuringIdleExit = false
         AgentLink.timing("idle exit")
         let active = NSApp.isActive
         // 在前台（只剩菜单栏）时把前台交给 agent：菜单栏换成 agent 的小菜单，不会跳到别的应用
@@ -594,21 +630,39 @@ final class AgentBridge {
         }
         post("exiting", ["active": active, "hidden": NSApp.isHidden])
         // 给 agent 一点时间接手程序坞图标和前台，再退出
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            MainActor.assumeIsolated { AgentBridge.shared.finishIdleExit() }
+        }
     }
 
-    /// 保存界面状态和历史读数（闲着退出、换语言重新打开时）。存不下返回 false。
+    /// 闲着退出的最后一步。这 0.15 秒里 agent 可能又送来了打开窗口、面板的命令（已经照做了）：
+    /// 那就不退出了，重新接管（ready 让 agent 把程序坞图标、面板状态改回来），存下的状态留着也没关系（下次退出时覆盖）。
+    func finishIdleExit() {
+        guard exitingForIdle, !terminating else { return }
+        if let busy = commandDuringIdleExit ? "command from the agent" : busyReasons().first {
+            AgentLink.timing("idle exit cancelled: \(busy)")
+            commandDuringIdleExit = false
+            exitingForIdle = false
+            idleSince = nil
+            announce()
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// 保存界面状态和历史读数（闲着退出、换语言重新打开时）。两样都存下才返回 true：
+    /// 历史读数没存下就退出，界面采到的高频读数就丢了，所以和状态一样，存不下就先不退出。
     @discardableResult
     func saveState() -> Bool {
         guard let key else { return false }
         let ok = SessionStore.save(model.sessionSnapshot(), key: key)
         let history = HistoryCodec.signedFile(model.historyForHandoff(), key: key)
-        SessionStore.writeAtomically(history, name: "history.bin", prefix: ".history-")
-        return ok
+        let historyOK = SessionStore.writeAtomically(history, name: "history.bin", prefix: ".history-")
+        return ok && historyOK
     }
 
-    /// agent 不在了（被结束、崩溃）：没人画菜单栏图标，也没人再把界面拉起来。把它重新拉起来，
-    /// 让它接着为这个界面服务（一分钟内最多三次，免得反复崩溃时一直拉）。
+    /// agent 崩溃了：没人画菜单栏图标，也没人再把界面拉起来。把它重新拉起来，
+    /// 让它接着为这个界面服务（一分钟内最多三次，免得反复崩溃时一直拉）。被强制退出、正常退出时不拉，界面也退出（见 agentExited）。
     private func watchAgent() {
         agentWatch?.cancel()
         guard let pid = agentPID else { return }
@@ -630,6 +684,14 @@ final class AgentBridge {
         // 用户让 agent 退出的（它留下了签过名的标记）：不拉回来，界面也一起退出（它发来的 quit 这时已经核对不了）
         if AgentLink.agentQuitOnPurpose(pid: pid, key: key) {
             AgentLink.timing("agent quit on purpose: quitting too")
+            terminating = true
+            NSApp.terminate(nil)
+            return
+        }
+        // 只有崩溃了（崩溃信号的处理函数留下了签过名的标记）才拉回来。没有标记的都当作用户不要它了：
+        // 被强制退出（活动监视器的「强制退出」、kill -9）、⌘Q 时退出标记没写成（界面又卡住超过 4.5 秒）。界面也一起退出
+        guard AgentLink.agentCrashed(pid: pid, key: key) else {
+            AgentLink.timing("agent gone without a crash marker: quitting too")
             terminating = true
             NSApp.terminate(nil)
             return

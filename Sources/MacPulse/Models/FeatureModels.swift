@@ -295,7 +295,12 @@ enum AppSort: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class UninstallerModel {
-    let inventory = AppInventory()
+    let inventory: AppInventory
+
+    init(inventory: AppInventory = AppInventory()) {
+        self.inventory = inventory
+    }
+
     var apps: [InstalledApp] = []
     var loading = false
     var loaded = false
@@ -393,11 +398,14 @@ final class UninstallerModel {
         guard let app = selectedApp else { loadingLeftovers = false; return }
         loadingLeftovers = true
         let inventory = self.inventory
-        let found = await Task.detached(priority: .userInitiated) { await inventory.leftovers(for: app) }.value
+        // 同 id 的其他拷贝不只看列表，也现查一遍：列表可能是很久以前读的，或者是界面重新打开时恢复的
+        let (found, copies) = await Task.detached(priority: .userInitiated) {
+            (await inventory.leftovers(for: app), await inventory.otherCopies(of: app))
+        }.value
         guard mine == leftoverGeneration, selectedID == app.id else { return }
         let others = apps.compactMap(\.bundleIdentifier).filter { $0 != app.bundleIdentifier }
         leftovers = found.filter { !Self.belongsToAnotherApp($0, target: app, otherIdentifiers: others) }
-        let duplicate = hasDuplicateIdentifier(app)
+        let duplicate = hasDuplicateIdentifier(app) || !copies.isEmpty
         sharedIdentifierWarning = duplicate
         leftoverSelection = duplicate ? [] : Set(leftovers.filter { Self.isExclusive($0, to: app) }.map(\.id))
         loadingLeftovers = false
@@ -527,6 +535,24 @@ final class UninstallerModel {
                 url: job.app.url, reason: L("应用已被移动或替换，请重新读取", "The app was moved or replaced. Reload and try again."))]) }
             lastRemovedAppName = job.app.name
             return
+        }
+        // 选中之后（或恢复了很久以前的列表后）又装上了同 id 的另一份拷贝：资源库里的数据是两份共用的。
+        // 现查一遍，有的话清空勾选、显示提醒，这次不执行（和 prepareUninstall 一样）
+        if !job.leftoverURLs.isEmpty {
+            let inventory = self.inventory
+            let app = job.app
+            let copies = await Task.detached(priority: .userInitiated) { await inventory.otherCopies(of: app) }.value
+            if !copies.isEmpty {
+                if selectedID == app.id {
+                    sharedIdentifierWarning = true
+                    leftoverSelection = []
+                } else {
+                    withReadingMotion { lastRemoval = RemovalResult(removed: [], freedBytes: 0, failures: [RemovalFailure(
+                        url: app.url, reason: L("还装着同 ID 的另一份拷贝，请重新选择", "Another copy with the same ID is installed. Review and try again."))]) }
+                    lastRemovedAppName = app.name
+                }
+                return
+            }
         }
         if !runningInstances(of: job.app).isEmpty {
             guard await quit(job.app) else {

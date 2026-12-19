@@ -9,7 +9,8 @@
 // 两个进程之间用分布式通知说话，通知名都以「<bundle id>.split.」开头：
 //   界面 → agent：ready、state（菜单栏要显示的数和设置）、panel（面板开/关）、dock（谁占程序坞图标）、
 //                 exiting（闲着要退出了，程序坞和前台交回 agent）、quitAll（用户选了退出）、relaunch（换语言后重新打开）
-//   agent → 界面：toggle（点了图标）、showMain、showSettings、activate、quit、ack（收到了 quitAll / relaunch）
+//   agent → 界面：toggle（点了图标）、showMain、showSettings、activate、run（agent 菜单里的扫描、页面、帮助命令）、
+//                 quit、ack（收到了 quitAll / relaunch）
 // 分布式通知谁都能发、谁都能看：每条消息带发送方进程号、序号和 HMAC-SHA256。收到后核对：进程号是对方、
 // 这个进程的程序文件就在本应用包里、HMAC 对得上、序号比上一条大。命令也只有打开 / 关上界面这一类，伪造不出删除、卸载之类的操作。
 // 两把密钥，都只经过管道交给子进程，不落盘：
@@ -45,6 +46,7 @@
 #include <malloc/malloc.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
+#include "AgentCore.h"
 
 #define HISTORY_LIMIT 150          // 和 AppModel.historyLimit 一样
 #define SAMPLE_INTERVAL 5.0        // 没有看得见的窗口时 AppModel 的采样间隔（max(5, 刷新间隔)）
@@ -172,8 +174,9 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     int _securityIssues;    // -1：还不知道
     int _risky;             // 需要检查的启动项个数；-1：界面还没扫描过
     NSTimer *_timer;
-    double _lastExactDisk;  // 上一次精确查「重要用途可用空间」的时刻
-    double _purgeable;      // 精确值比 statfs 多出来的可清除空间（字节）
+    double _lastExactDisk;  // 上一次精确查「重要用途可用空间」的时刻（-1：下次要精确查）
+    double _exactAvail;     // 那次查到的重要用途可用空间（字节，-1：没有）
+    double _exactRaw;       // 同一时刻 statfs 的可用空间（字节，-1：没有）
     BOOL _diskLow;
     HistPoint _ring[HISTORY_LIMIT];
     int _ringCount, _ringStart;
@@ -193,6 +196,7 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     BOOL _panelOpen;
     BOOL _pendingMain, _pendingActivate, _pendingSettings;
     NSString *_pendingToggle;
+    NSString *_pendingRun;          // 菜单命令（见 runCommand:），界面准备好后交过去
     BOOL _testHooks;
     BOOL _menuChinese;
 }
@@ -205,6 +209,8 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
         _securityIssues = -1;
         _risky = -1;
         _lastExactDisk = -1;
+        _exactAvail = -1;
+        _exactRaw = -1;
         uint64_t mem = 0; size_t size = sizeof(mem);
         if (sysctlbyname("hw.memsize", &mem, &size, NULL, 0) == 0) _memTotal = mem;
         _testHooks = [NSProcessInfo.processInfo.environment[@"MACPULSE_TEST_HOOKS"] isEqualToString:@"1"];
@@ -281,6 +287,13 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     [self render];
     [self reschedule];
     [self checkSecurity];
+    // 崩溃时留下签过名的标记，界面的看门狗只在看到它时才把 agent 拉回来（被强制退出时不拉）。
+    // 目录描述符一直开着到进程结束，崩溃时不用再找目录
+    int crashDir = OpenCacheDir(_cacheDir);
+    if (crashDir >= 0) {
+        PrepareCrashMarker(_key, getpid());
+        InstallCrashHandlers(crashDir);
+    }
 
     NSArray *args = NSProcessInfo.processInfo.arguments;
     NSUInteger adopt = [args indexOfObject:@"--adopt-ui"];
@@ -298,7 +311,30 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     }
 }
 
-/// 只在 agent 自己在前台时看得到的最小菜单：打开主窗口、设置、隐藏、退出（完整的菜单在界面进程里）。
+/// 和界面里 AppSection 一样的页面（顺序、名字一样，有测试核对），菜单「显示」里 ⌘1…⌘9 切换。
+static const struct { const char *raw; const char *zh; const char *en; } kSections[] = {
+    { "overview", "概览", "Overview" },
+    { "monitor", "实时监控", "Monitor" },
+    { "speedTest", "网速测试", "Speed Test" },
+    { "junk", "系统垃圾", "System Junk" },
+    { "largeFiles", "大文件", "Large Files" },
+    { "spaceLens", "空间透镜", "Space Lens" },
+    { "uninstaller", "应用卸载", "Uninstaller" },
+    { "launchItems", "启动项", "Startup Items" },
+    { "security", "安全", "Security" },
+    { "maintenance", "维护", "Maintenance" },
+};
+
+/// 加一个把命令交给界面的菜单项（命令名和界面的 MenuCommand 一样）。
+- (NSMenuItem *)add:(NSMenu *)menu title:(NSString *)title command:(NSString *)command key:(NSString *)key {
+    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(runCommand:) keyEquivalent:key];
+    item.target = self;
+    item.representedObject = command;
+    return item;
+}
+
+/// 只在 agent 自己在前台时看得到的菜单（界面闲着退出后菜单栏上只剩它）：和界面的菜单一样有扫描、切换页面、帮助，
+/// 选了就把命令交给界面（没在跑就拉起来）；另有打开主窗口、设置、隐藏、退出。
 - (void)buildMenu {
     _menuChinese = gChinese;
     NSMenu *main = [[NSMenu alloc] initWithTitle:@""];
@@ -318,14 +354,58 @@ static NSData *ReadAll(int fd, int timeoutMs, size_t limit) {
     appItem.submenu = app;
     [main addItem:appItem];
 
+    NSMenuItem *scanItem = [[NSMenuItem alloc] initWithTitle:L(@"扫描", @"Scan") action:nil keyEquivalent:@""];
+    NSMenu *scan = [[NSMenu alloc] initWithTitle:L(@"扫描", @"Scan")];
+    [self add:scan title:L(@"智能扫描", @"Smart Scan") command:@"smartScan" key:@"r"];
+    [scan addItem:NSMenuItem.separatorItem];
+    [self add:scan title:L(@"扫描系统垃圾", @"Scan System Junk") command:@"scanJunk" key:@""];
+    [self add:scan title:L(@"查找大文件", @"Find Large Files") command:@"findLarge" key:@""];
+    scanItem.submenu = scan;
+    [main addItem:scanItem];
+
+    NSMenuItem *viewItem = [[NSMenuItem alloc] initWithTitle:L(@"显示", @"View") action:nil keyEquivalent:@""];
+    NSMenu *view = [[NSMenu alloc] initWithTitle:L(@"显示", @"View")];
+    for (size_t i = 0; i < sizeof(kSections) / sizeof(kSections[0]); i++) {
+        NSString *key = i < 9 ? [NSString stringWithFormat:@"%zu", i + 1] : @"";
+        [self add:view title:L(@(kSections[i].zh), @(kSections[i].en))
+          command:[@"section." stringByAppendingString:@(kSections[i].raw)] key:key];
+    }
+    viewItem.submenu = view;
+    [main addItem:viewItem];
+
     NSMenuItem *winItem = [[NSMenuItem alloc] initWithTitle:L(@"窗口", @"Window") action:nil keyEquivalent:@""];
     NSMenu *win = [[NSMenu alloc] initWithTitle:L(@"窗口", @"Window")];
     NSMenuItem *mainWindow = [win addItemWithTitle:L(@"主窗口", @"Main Window") action:@selector(menuMain:) keyEquivalent:@"0"];
     mainWindow.target = self;
     winItem.submenu = win;
     [main addItem:winItem];
+
+    NSMenuItem *helpItem = [[NSMenuItem alloc] initWithTitle:L(@"帮助", @"Help") action:nil keyEquivalent:@""];
+    NSMenu *help = [[NSMenu alloc] initWithTitle:L(@"帮助", @"Help")];
+    [self add:help title:L(@"报告问题…", @"Report a Problem…") command:@"feedback.bug" key:@""];
+    [self add:help title:L(@"建议新功能…", @"Suggest a Feature…") command:@"feedback.feature" key:@""];
+    [help addItem:NSMenuItem.separatorItem];
+    [self add:help title:L(@"在 GitHub 上查看反馈", @"View Feedback on GitHub") command:@"feedback.all" key:@""];
+    helpItem.submenu = help;
+    [main addItem:helpItem];
     NSApp.mainMenu = main;
     NSApp.windowsMenu = win;
+    NSApp.helpMenu = help;
+}
+
+/// 菜单里的扫描、页面、帮助命令：交给界面去做（界面没在跑就带着 --run 拉起来；反馈命令只开网页，不开主窗口）。
+- (void)runCommand:(NSMenuItem *)sender {
+    NSString *command = sender.representedObject;
+    if (![command isKindOfClass:NSString.class]) return;
+    BOOL feedback = [command hasPrefix:@"feedback."];
+    if (!feedback) [self yieldToUI];
+    if (!_uiPid) {
+        [self launchUI:feedback ? @[@"--run", command] : @[@"--main", @"--run", command]];
+    } else if (!_uiReady) {
+        _pendingRun = command;
+    } else {
+        [self post:@"run" body:@{@"command": command}];
+    }
 }
 
 - (void)menuMain:(id)sender { [self openMain]; }
@@ -649,19 +729,18 @@ static CFTypeRef CopyProperty(io_registry_entry_t e, const char *key) {
 
 /// 启动磁盘可用空间 < 15%，和 AppModel.snapshotIssues 一样：可用 = 「重要用途」可用容量（含可清除空间），
 /// 读不到时依次退回「可用容量」和 statfs。
-/// 精确值要问 CacheDelete，一次几毫秒到几十毫秒，是空闲时最大的开销；statfs 不到 1 微秒。所以每次采样都用
-/// statfs 加上一次精确查询时量到的「可清除空间」来估算；离 15% 不到 1.5 个百分点、或上次精确查询已过 60 秒时，
-/// 就照以前的节奏（每次采样）精确查询。磁盘真的快满时和以前一样每 5 秒精确判断一次，不会更晚。
+/// 精确值要问 CacheDelete，一次几毫秒到几十毫秒，是空闲时最大的开销；statfs 不到 1 微秒。所以平时用上次精确查询的结果
+/// 加上从那以后 statfs 的变化来估算（见 AgentCore.h 的 EstimateImportantFree）；statfs 变化超过磁盘的 0.5%、
+/// 离 15% 不到 1.5 个百分点、或上次精确查询已过 60 秒时，就照以前的节奏（每次采样）精确查询。
+/// 磁盘真的快满时和以前一样每 5 秒精确判断一次，不会更晚。
 - (BOOL)diskIsLow {
     struct statfs fs;
     if (statfs("/", &fs) != 0) return [self exactDiskIsLow];
     double total = (double)fs.f_blocks * fs.f_bsize;
-    if (total <= 0) return [self exactDiskIsLow];
-    double estimate = (double)fs.f_bavail * fs.f_bsize + _purgeable;
-    double now = NowMs();
-    if (_lastExactDisk < 0 || now - _lastExactDisk > 60 * 1000 || fabs(estimate / total - 0.15) < 0.015) {
-        return [self exactDiskIsLow];
-    }
+    double raw = (double)fs.f_bavail * fs.f_bsize;
+    double since = _lastExactDisk < 0 ? -1 : NowMs() - _lastExactDisk;
+    double estimate = EstimateImportantFree(raw, _exactAvail, _exactRaw, total, since);
+    if (estimate < 0) return [self exactDiskIsLow];
     return estimate / total < 0.15;
 }
 
@@ -671,7 +750,7 @@ static CFTypeRef CopyProperty(io_registry_entry_t e, const char *key) {
     NSDictionary *v = [root resourceValuesForKeys:@[NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
                                                     NSURLVolumeAvailableCapacityForImportantUsageKey] error:nil];
     long long total = [v[NSURLVolumeTotalCapacityKey] longLongValue];
-    if (total <= 0) return NO;
+    if (total <= 0) { _exactAvail = _exactRaw = -1; return NO; }
     long long important = [v[NSURLVolumeAvailableCapacityForImportantUsageKey] longLongValue];
     long long standard = [v[NSURLVolumeAvailableCapacityKey] longLongValue];
     unsigned long long avail;
@@ -682,7 +761,8 @@ static CFTypeRef CopyProperty(io_registry_entry_t e, const char *key) {
     else if (standard > 0) avail = standard;
     else avail = raw;
     if (avail > (unsigned long long)total) avail = total;
-    _purgeable = haveFS && avail > raw ? (double)(avail - raw) : 0;
+    _exactAvail = haveFS ? (double)avail : -1;
+    _exactRaw = haveFS ? (double)raw : -1;
     return (double)avail / (double)total < 0.15;
 }
 
@@ -838,12 +918,10 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
 - (void)takeHistoryBack {
     int dir = OpenCacheDir(_cacheDir);
     if (dir < 0) return;
-    int fd = openat(dir, "history.bin", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    // 不跟随符号链接；换成 FIFO 的不会卡住（见 OpenOwnedRegularFileAt）
+    int fd = OpenOwnedRegularFileAt(dir, "history.bin", 64 * 1024);
     if (fd < 0) { close(dir); return; }
-    struct stat st;
-    NSData *d = nil;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid() && st.st_size <= 64 * 1024)
-        d = ReadAll(fd, 1000, 64 * 1024);
+    NSData *d = ReadAll(fd, 1000, 64 * 1024);
     close(fd);
     size_t head = 8, mac = CC_SHA256_DIGEST_LENGTH;
     if (d.length < head + mac || memcmp(d.bytes, "MPH1", 4) != 0) { close(dir); return; }
@@ -923,6 +1001,8 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     }
     memcpy(_key, (const char *)d.bytes + 4, KEY_BYTES);
     memcpy(_skey, (const char *)d.bytes + 4 + KEY_BYTES, KEY_BYTES);
+    // 存储密钥换成了界面交回的那把：崩溃标记用它重新算（界面用这把核对）
+    PrepareCrashMarker(_key, getpid());
     _uiPid = pid;
     _uiReady = YES;
     _uiLaunchedAt = NowMs();
@@ -951,6 +1031,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     if (_pendingMain) { [self post:@"showMain" body:nil]; _pendingMain = NO; _pendingActivate = NO; }
     if (_pendingSettings) { [self post:@"showSettings" body:nil]; _pendingSettings = NO; _pendingActivate = NO; }
     if (_pendingActivate) { [self post:@"activate" body:nil]; _pendingActivate = NO; }
+    if (_pendingRun) { [self post:@"run" body:@{@"command": _pendingRun}]; _pendingRun = nil; }
 }
 
 - (void)uiStateMessage:(NSNotification *)n {
@@ -1036,7 +1117,7 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     _haveUIState = NO;
     _haveUIValues = NO;
     _panelOpen = NO;
-    _pendingToggle = nil; _pendingMain = NO; _pendingActivate = NO; _pendingSettings = NO;
+    _pendingToggle = nil; _pendingMain = NO; _pendingActivate = NO; _pendingSettings = NO; _pendingRun = nil;
     _item.button.highlighted = NO;
     // 界面写到一半的状态文件（崩溃时）不留
     [self removeTempFiles];
@@ -1084,16 +1165,19 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     close(dir);
 }
 
-/// 退出标记只在新的一次启动时清（退出时的 removeSessionFiles 不能删它：界面的看门狗还要看）。
+/// 退出标记和崩溃标记只在新的一次启动时清（退出时的 removeSessionFiles 不能删它们：界面的看门狗还要看）。
 - (void)removeQuitMarker {
     int dir = OpenCacheDir(_cacheDir);
     if (dir < 0) return;
     unlinkat(dir, "agent.quit", 0);
+    unlinkat(dir, "agent.crash", 0);
     close(dir);
 }
 
 /// 用户让 agent 退出（⌘Q、程序坞菜单）时先留下「是故意退出的」标记：界面的看门狗看到它就不会把 agent 拉回来，
-/// 而是自己也退出（界面卡住超过 4.5 秒、还没开始收消息时也一样）。被强制结束、崩溃时没有标记，照样拉回来。
+/// 而是自己也退出（界面卡住超过 4.5 秒、还没开始收消息时也一样）。
+/// 这个标记写不成也没关系：看门狗只在看到崩溃标记（AgentCore.h 的 CrashSignalHandler 写的）时才拉回 agent，
+/// 没有崩溃标记一律当作用户让它退出的（包括被强制退出）。
 /// 内容：「MPQ1」+ 进程号（4 字节）+ 用存储密钥算的 HMAC-SHA256；文件 0600，先写临时文件再改名。
 - (void)writeQuitMarker {
     int dir = OpenCacheDir(_cacheDir);
@@ -1165,9 +1249,12 @@ static int gLockFd = -1;
 static BOOL AcquireSingleInstanceLock(NSString *cacheDir, int waitMs) {
     int dir = OpenCacheDir(cacheDir);
     if (dir < 0) return YES;     // 缓存目录用不了：照常运行（也存不了状态，没有可保护的文件）
-    int fd = openat(dir, "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    // O_NONBLOCK：被换成 FIFO 的不会卡在 open 上；不是自己的普通文件就当作没有锁（照常运行）
+    int fd = openat(dir, "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     close(dir);
     if (fd < 0) return YES;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid()) { close(fd); return YES; }
     double deadline = NowMs() + waitMs;
     while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         int err = errno;

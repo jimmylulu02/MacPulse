@@ -7,37 +7,8 @@ enum AppInventoryScan {
 
     static func listApps(in directories: [URL], progress: ProgressHandler?) -> [InstalledApp] {
         var apps: [InstalledApp] = []
-        var seen: Set<String> = []
         var bytesFound: UInt64 = 0
-        for directory in directories {
-            if Task.isCancelled { break }
-            let root = FileTree.entryURL(directory)
-            guard isDirectory(root) else { continue }
-            for entry in children(of: root) {
-                if Task.isCancelled { break }
-                guard let values = try? entry.resourceValues(forKeys: directoryKeys),
-                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
-                if entry.pathExtension.lowercased() == "app" {
-                    collect(entry)
-                } else if values.isPackage != true {
-                    for candidate in children(of: entry) where candidate.pathExtension.lowercased() == "app" {
-                        if Task.isCancelled { break }
-                        if isDirectory(candidate) { collect(candidate) }
-                    }
-                }
-            }
-        }
-        return apps.sorted {
-            let names = $0.name.localizedStandardCompare($1.name)
-            return names == .orderedSame ? $0.url.path < $1.url.path : names == .orderedAscending
-        }
-
-        func collect(_ url: URL) {
-            let path = FileTree.resolvedURL(url)
-            guard !FileTree.contains(path, in: system, includingSelf: true),
-                  let bundle = Bundle(url: url),
-                  bundle.bundleIdentifier?.lowercased().hasPrefix("com.apple.") != true,
-                  seen.insert(path.path).inserted else { return }
+        forEachApp(in: directories) { url, bundle in
             let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
                 ?? url.deletingPathExtension().lastPathComponent
@@ -52,6 +23,54 @@ enum AppInventoryScan {
                 size: size, lastUsed: lastUsed(at: url),
                 isAppStore: FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt").path)
             ))
+        }
+        return apps.sorted {
+            let names = $0.name.localizedStandardCompare($1.name)
+            return names == .orderedSame ? $0.url.path < $1.url.path : names == .orderedAscending
+        }
+    }
+
+    /// 和 listApps 找的是同一批应用，但只读 Info.plist（不量大小、不查上次使用时间），很快：
+    /// 返回 bundle id 是 identifier、但不是 excluding 这一份的应用包。卸载前用它看现在是不是还装着同 id 的另一份拷贝
+    /// （列表可能是很久以前读的，或者是界面重新打开时恢复的）。
+    static func otherCopies(in directories: [URL], identifier: String, excluding: URL) -> [URL] {
+        let own = FileTree.resolvedURL(excluding).path
+        var found: [URL] = []
+        forEachApp(in: directories) { url, bundle in
+            if bundle.bundleIdentifier == identifier, FileTree.resolvedURL(url).path != own { found.append(url) }
+        }
+        return found
+    }
+
+    /// 应用目录下（以及下一层的普通文件夹里）的每个 .app：不是 /System 里的、不是 com.apple.* 的，同一个真实路径只算一次。
+    private static func forEachApp(in directories: [URL], _ body: (URL, Bundle) -> Void) {
+        var seen: Set<String> = []
+        for directory in directories {
+            if Task.isCancelled { break }
+            let root = FileTree.entryURL(directory)
+            guard isDirectory(root) else { continue }
+            for entry in children(of: root) {
+                if Task.isCancelled { break }
+                guard let values = try? entry.resourceValues(forKeys: directoryKeys),
+                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                if entry.pathExtension.lowercased() == "app" {
+                    visit(entry)
+                } else if values.isPackage != true {
+                    for candidate in children(of: entry) where candidate.pathExtension.lowercased() == "app" {
+                        if Task.isCancelled { break }
+                        if isDirectory(candidate) { visit(candidate) }
+                    }
+                }
+            }
+        }
+
+        func visit(_ url: URL) {
+            let path = FileTree.resolvedURL(url)
+            guard !FileTree.contains(path, in: system, includingSelf: true),
+                  let bundle = Bundle(url: url),
+                  bundle.bundleIdentifier?.lowercased().hasPrefix("com.apple.") != true,
+                  seen.insert(path.path).inserted else { return }
+            body(url, bundle)
         }
     }
 

@@ -340,12 +340,15 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
 @Test func restoredAIThrottleSurvivesTheRestart() {
     let model = AIQuotaModel()
     let now = Date()
+    // 有结果可显示（上次存下的额度）的来源才恢复节流
+    model.setResults([.claude: .success(AIQuota(provider: .claude, windows: [], asOf: now, plan: nil))], at: now)
     model.restoreSession(answered: ["claude": now.addingTimeInterval(-20), "bogus": now], refreshedForReset: [:], now: now)
     let back = model.sessionAnswered(now: now)
     #expect(abs((back["claude"] ?? .distantPast).timeIntervalSince(now.addingTimeInterval(-20))) < 1)
     #expect(back["bogus"] == nil)
     // 将来的时间（改过系统时间）不认
     let other = AIQuotaModel()
+    other.setResults([.claude: .success(AIQuota(provider: .claude, windows: [], asOf: now, plan: nil))], at: now)
     other.restoreSession(answered: ["claude": now.addingTimeInterval(3600)], refreshedForReset: [:], now: now)
     #expect(other.sessionAnswered(now: now).isEmpty)
 }
@@ -434,7 +437,9 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
 /// 磁盘快满时 agent 照以前的节奏（每次采样）精确判断，不会比以前晚发现。
 @Test func lowDiskCheckKeepsTheOldCadenceNearTheThreshold() throws {
     let agent = try source("Agent/MacPulseAgent.m")
-    #expect(agent.contains("now - _lastExactDisk > 60 * 1000 || fabs(estimate / total - 0.15) < 0.015"))
+    let core = try source("Agent/AgentCore.h")
+    #expect(core.contains("sinceExactMs > 60 * 1000") && core.contains("if (fabs(estimate / total - 0.15) < 0.015) return -1;"))
+    #expect(agent.contains("EstimateImportantFree(raw, _exactAvail, _exactRaw, total, since)"))
     #expect(agent.contains("_diskLow = [self diskIsLow];"))
 }
 
@@ -454,7 +459,7 @@ private func sampleSnapshot(dir: URL) -> SessionSnapshot {
 /// 在前台但没有窗口、或被隐藏（⌘H）时也算闲着。
 @Test func hiddenOrWindowlessActiveAppCountsAsIdle() throws {
     let link = try source("Sources/MacPulse/Support/AgentLink.swift")
-    #expect(link.contains("if !windows.isEmpty && !hidden"))
+    #expect(link.contains("if !windows.isEmpty && !NSApp.isHidden"))
     #expect(!link.contains("if NSApp.isActive { reasons"))
     #expect(link.contains("NSApp.yieldActivation(to: agent)"))
 }

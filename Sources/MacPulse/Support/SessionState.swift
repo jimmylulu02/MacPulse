@@ -61,9 +61,11 @@ enum SessionStore {
     /// 读回。签名核对通过才删掉文件；没有、读不出、签名不对都返回 nil，文件原样不动
     /// （签名不对的可能是另一个 agent 的界面存的，不能替它删）。
     static func load(key: Data, directory dir: URL = directory) -> SessionSnapshot? {
-        let url = dir.appendingPathComponent(fileName)
-        guard let data = readOwnedFile(url, limit: maxStoredBytes + 36), let snapshot = decode(data, key: key) else { return nil }
-        unlink(url.path)
+        var snapshot: SessionSnapshot?
+        _ = takeOwnedFile(named: fileName, in: dir, limit: maxStoredBytes + 36) { data in
+            snapshot = decode(data, key: key)
+            return snapshot != nil
+        }
         return snapshot
     }
 
@@ -107,9 +109,21 @@ enum SessionStore {
         return true
     }
 
-    /// 只读自己的普通文件（不跟随符号链接），超过 limit 不读。
-    static func readOwnedFile(_ url: URL, limit: Int) -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+    /// 读缓存目录里自己的一个普通文件，accept 认可了才删掉它并返回内容；否则原样不动，返回 nil。
+    /// 目录和文件都相对于核对过的目录描述符（见 openDirectory）打开、删除，目录本身被换成符号链接时不读也不删；
+    /// 文件不跟随符号链接，带 O_NONBLOCK 打开（被换成 FIFO 的不会卡在 open 上，打开后核对类型），超过 limit 不读。
+    static func takeOwnedFile(named name: String, in dir: URL, limit: Int, accept: (Data) -> Bool) -> Data? {
+        let dirFD = openDirectory(dir)
+        guard dirFD >= 0 else { return nil }
+        defer { close(dirFD) }
+        guard let data = readOwnedFile(named: name, directoryFD: dirFD, limit: limit), accept(data) else { return nil }
+        unlinkat(dirFD, name, 0)
+        return data
+    }
+
+    /// 只读自己的普通文件（不跟随符号链接、不卡在 FIFO 上），超过 limit 不读。
+    static func readOwnedFile(named name: String, directoryFD: Int32, limit: Int) -> Data? {
+        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
@@ -338,9 +352,12 @@ struct SessionSnapshot: Codable {
         var team: String?
         var risks: [String]
         var riskDetail: [String]
+        /// 扫描时 plist 内容的 SHA-256：恢复后移除前照样核对（没有的一律不删）。
+        var digest: String?
 
         init(_ i: LaunchItem) {
             label = i.label; plist = SavedURL(i.plistURL); scope = i.scope.rawValue; program = i.programPath
+            digest = i.contentDigest
             programExists = i.programExists; runAtLoad = i.runAtLoad; keepAlive = i.keepAlive
             switch i.signature {
             case .apple: signature = "apple"; team = nil
@@ -379,7 +396,7 @@ struct SessionSnapshot: Codable {
                 }
             }
             return LaunchItem(label: label, plistURL: plist.url, scope: scope, programPath: program, programExists: programExists,
-                              runAtLoad: runAtLoad, keepAlive: keepAlive, signature: sig, risks: list)
+                              runAtLoad: runAtLoad, keepAlive: keepAlive, signature: sig, risks: list, contentDigest: digest)
         }
     }
 

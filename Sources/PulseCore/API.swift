@@ -538,6 +538,12 @@ public final class AppInventory: Sendable {
         AppInventoryScan.listApps(in: applicationDirectories, progress: progress)
     }
 
+    /// 现在还装着的、和 app 同一个 bundle id 的其他拷贝（只读 Info.plist，很快）。app 没有 bundle id 时为空。
+    public func otherCopies(of app: InstalledApp) async -> [URL] {
+        guard let id = app.bundleIdentifier else { return [] }
+        return AppInventoryScan.otherCopies(in: applicationDirectories, identifier: id, excluding: app.url)
+    }
+
     /// 找这个应用在 libraryRoot 下留下的文件。主要按 bundle id 精确匹配（以及 bundle id + "." 开头的变体）；
     /// 另在 Application Support / Caches / Logs 里按应用名「完全相同」匹配，并标 matchedByName = true。
     /// 不做模糊匹配，宁可漏不可错。按 size 从大到小。
@@ -595,13 +601,16 @@ public struct LaunchItem: Sendable, Identifiable, Hashable {
     public var keepAlive: Bool
     public var signature: CodeSignature
     public var risks: [LaunchItemRisk]
+    /// 扫描时读到的 plist 内容的 SHA-256（十六进制）。移除前重新读文件核对：同一路径、同一 Label 但内容变了
+    /// （例如更新器换成了另一个程序）也不删。没有记录（nil）的一律不删。
+    public var contentDigest: String?
 
     public init(label: String, plistURL: URL, scope: LaunchItemScope, programPath: String?,
                 programExists: Bool, runAtLoad: Bool, keepAlive: Bool,
-                signature: CodeSignature, risks: [LaunchItemRisk]) {
+                signature: CodeSignature, risks: [LaunchItemRisk], contentDigest: String? = nil) {
         self.label = label; self.plistURL = plistURL; self.scope = scope; self.programPath = programPath
         self.programExists = programExists; self.runAtLoad = runAtLoad; self.keepAlive = keepAlive
-        self.signature = signature; self.risks = risks
+        self.signature = signature; self.risks = risks; self.contentDigest = contentDigest
     }
 }
 

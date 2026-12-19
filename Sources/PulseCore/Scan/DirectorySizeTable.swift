@@ -146,11 +146,14 @@ struct DirectorySizeTable {
         return copy
     }
 
-    private static func components(of path: String) -> [Substring] {
-        // 和原来按完整路径字符串比较一致：「/」本身是根；其余按「/」切开（保留空段，「/a//b」和「/a/b」不算同一个）
-        guard path != "/" else { return [] }
-        var parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        if path.hasPrefix("/") { parts.removeFirst() }
+    /// 「/」本身是根；其余按「/」切开（保留空段，「/a//b」和「/a/b」不算同一个）。
+    /// 按 UTF-8 字节里的「/」切，和文件系统一样：不能按 Swift 的 Character 切，名字以组合附加符号（例如 U+0301）开头时，
+    /// 「/」和它合成一个字符，就切不开了（「normal/\u{0301}child」会被当成一个名字，失效时找不到「normal」）。
+    static func components(of path: String) -> [Substring] {
+        let utf8 = path.utf8
+        guard !(utf8.count == 1 && utf8.first == UInt8(ascii: "/")) else { return [] }
+        var parts = utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { Substring($0) }
+        if utf8.first == UInt8(ascii: "/") { parts.removeFirst() }
         return parts
     }
 

@@ -253,7 +253,8 @@ private func verify(_ name: String, _ info: [AnyHashable: Any], key: Data, pid: 
     #expect(take.components(separatedBy: "unlink").count == 2)
     // 单实例：缓存目录里的 agent.lock，flock 拿不到就请正在跑的那个打开主窗口，自己退出（之前不碰任何文件）
     let lock = try body(of: "static BOOL AcquireSingleInstanceLock(NSString *cacheDir, int waitMs) {", in: agent, length: 800)
-    #expect(lock.contains(#"openat(dir, "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600)"#))
+    #expect(lock.contains(#"openat(dir, "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)"#))
+    #expect(lock.contains("!S_ISREG(st.st_mode)"))
     #expect(lock.contains("flock(fd, LOCK_EX | LOCK_NB)"))
     let main = try body(of: "int main(int argc, const char *argv[]) {", in: agent, length: 2400)
     let acquire = try #require(main.range(of: "AcquireSingleInstanceLock(CacheDirFor(bid)"))

@@ -168,31 +168,16 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandMenu(L("扫描", "Scan")) {
-            Button(L("智能扫描", "Smart Scan")) {
-                openWindow(id: "main")
-                model.selection = .overview
-                model.runSmartScan()
-            }
+            Button(L("智能扫描", "Smart Scan")) { MenuCommand.smartScan.perform(model: model) { openWindow(id: "main") } }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(model.smartScan == .running)
             Divider()
-            Button(L("扫描系统垃圾", "Scan System Junk")) {
-                openWindow(id: "main")
-                model.selection = .junk
-                Task { await model.junk.scan() }
-            }
-            Button(L("查找大文件", "Find Large Files")) {
-                openWindow(id: "main")
-                model.selection = .largeFiles
-                Task { await model.large.scan(thresholdMB: prefs.largeFileThresholdMB) }
-            }
+            Button(L("扫描系统垃圾", "Scan System Junk")) { MenuCommand.scanJunk.perform(model: model) { openWindow(id: "main") } }
+            Button(L("查找大文件", "Find Large Files")) { MenuCommand.findLarge.perform(model: model) { openWindow(id: "main") } }
         }
         CommandGroup(before: .sidebar) {
             ForEach(AppSection.allCases) { section in
-                Button(section.title) {
-                    openWindow(id: "main")
-                    model.selection = section
-                }
+                Button(section.title) { MenuCommand.section(section).perform(model: model) { openWindow(id: "main") } }
                 .keyboardShortcut(section.shortcut)
             }
             Divider()
@@ -207,6 +192,74 @@ struct AppCommands: Commands {
             Link(L("建议新功能…", "Suggest a Feature…"), destination: Feedback.featureRequestURL())
             Divider()
             Link(L("在 GitHub 上查看反馈", "View Feedback on GitHub"), destination: Feedback.allIssuesURL)
+        }
+    }
+}
+
+/// 菜单里的命令（扫描、切换页面、帮助）。界面进程自己的菜单和 agent 的小菜单（界面闲着退出后只剩它）用同一份：
+/// agent 把选中的命令名经签过名的 run 消息（或启动参数 --run）交给界面，界面在这里照做。
+/// 只认下面这几个名字，做的事也只有打开窗口、开始扫描、打开反馈网页，伪造的消息做不出删除之类的操作。
+enum MenuCommand: Equatable {
+    case smartScan, scanJunk, findLarge
+    case section(AppSection)
+    case reportProblem, suggestFeature, viewFeedback
+
+    init?(name: String) {
+        switch name {
+        case "smartScan": self = .smartScan
+        case "scanJunk": self = .scanJunk
+        case "findLarge": self = .findLarge
+        case "feedback.bug": self = .reportProblem
+        case "feedback.feature": self = .suggestFeature
+        case "feedback.all": self = .viewFeedback
+        default:
+            guard name.hasPrefix("section."), let section = AppSection(rawValue: String(name.dropFirst("section.".count))) else { return nil }
+            self = .section(section)
+        }
+    }
+
+    /// 和 init(name:) 对应（agent 的菜单里用这些名字，有测试核对）。
+    var name: String {
+        switch self {
+        case .smartScan: return "smartScan"
+        case .scanJunk: return "scanJunk"
+        case .findLarge: return "findLarge"
+        case .section(let s): return "section." + s.rawValue
+        case .reportProblem: return "feedback.bug"
+        case .suggestFeature: return "feedback.feature"
+        case .viewFeedback: return "feedback.all"
+        }
+    }
+
+    /// 要不要打开主窗口（反馈命令只开网页）。
+    var opensMainWindow: Bool {
+        switch self {
+        case .reportProblem, .suggestFeature, .viewFeedback: return false
+        default: return true
+        }
+    }
+
+    @MainActor
+    func perform(model: AppModel, openMain: () -> Void) {
+        switch self {
+        case .smartScan:
+            openMain()
+            model.selection = .overview
+            if model.smartScan != .running { model.runSmartScan() }
+        case .scanJunk:
+            openMain()
+            model.selection = .junk
+            Task { await model.junk.scan() }
+        case .findLarge:
+            openMain()
+            model.selection = .largeFiles
+            Task { await model.large.scan(thresholdMB: model.prefs.largeFileThresholdMB) }
+        case .section(let section):
+            openMain()
+            model.selection = section
+        case .reportProblem: NSWorkspace.shared.open(Feedback.bugReportURL())
+        case .suggestFeature: NSWorkspace.shared.open(Feedback.featureRequestURL())
+        case .viewFeedback: NSWorkspace.shared.open(Feedback.allIssuesURL)
         }
     }
 }
