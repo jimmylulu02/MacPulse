@@ -39,14 +39,13 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 320)
-        .onAppear {
-            model.panelVisible = true
-            Task { await model.sampleNow() }
-        }
+        .onAppear { model.setPanelVisible(true) }
         .onDisappear {
-            model.panelVisible = false
+            model.setPanelVisible(false)
             model.panelPage = .status
         }
+        .onWindowVisibilityChange { model.setPanelVisible($0) }
+        .environment(\.liveReadings, model.panelVisible)
     }
 
     /// 换页：新页从行进方向移进来 8 点并淡入；旧页很快淡出（退出比进入短），两页的文字不会叠在一起太久。
@@ -55,6 +54,12 @@ struct MenuBarPanel: View {
         guard !reduceMotion else { return .opacity }
         return .asymmetric(insertion: .opacity.combined(with: .offset(x: edge == .leading ? -8 : 8)),
                            removal: .opacity.animation(PanelMotion.exit))
+    }
+
+    /// 读数（百分比、网速、开机时长、进程排名）变了时的动画。面板收起后 SwiftUI 不销毁它，
+    /// 这时读数直接换，不在看不见的面板里逐帧画滚动的数字。
+    private var readingMotion: Animation? {
+        PanelMotion.value(reduceMotion: reduceMotion || !model.panelVisible)
     }
 
     /// 玻璃按钮的变形 ID：打开「减弱动态效果」时不给 ID，换页只淡入淡出，不变形。
@@ -145,7 +150,7 @@ struct MenuBarPanel: View {
                         }
                     }
                     // 排名变化时各行滑到新位置，不是一下子跳
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: model.panelProcesses.map(\.id))
+                    .animation(readingMotion, value: model.panelProcesses.map(\.id))
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -192,7 +197,7 @@ struct MenuBarPanel: View {
             Text(rates)
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: rates)
+                .animation(readingMotion, value: rates)
             if let r = model.speed.latest {
                 let last = L("上次测速 ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))",
                              "Last test ↓\(Fmt.bitrate(r.downloadBitsPerSecond)) ↑\(Fmt.bitrate(r.uploadBitsPerSecond))")
@@ -216,14 +221,14 @@ struct MenuBarPanel: View {
                     .font(.callout)
                     // 状态变了（正常 ↔ 需要注意）时图标替换、文字淡入淡出
                     .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n)
+                    .animation(readingMotion, value: n)
                 // 开机时长不是占用率，作为这台 Mac 的状态信息放在标题下面。
                 // 第一次读数还没回来时先显示「—」占住这一行，读数到了下面的内容不会被往下推
                 let up = model.snapshot.map { Fmt.uptime($0.uptime) } ?? "—"
                 Text(L("已开机 \(up)", "Uptime \(up)"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     .contentTransition(.numericText())
-                    .animation(PanelMotion.value(reduceMotion: reduceMotion), value: up)
+                    .animation(readingMotion, value: up)
             }
             Spacer()
             Menu {
@@ -258,7 +263,7 @@ struct MenuBarPanel: View {
         .frame(height: 26)
         // 显示的百分比变了，进度条和数字一起平滑地变过去（减弱动态效果时直接变）；
         // 读数只差零点几、显示的数字没变时不做动画，面板开着时省一点 CPU
-        .animation(PanelMotion.value(reduceMotion: reduceMotion), value: Fmt.percent(value))
+        .animation(readingMotion, value: Fmt.percent(value))
     }
 
     private func pair(_ key: String, _ value: String, primaryKey: Bool = false) -> some View {
@@ -267,7 +272,7 @@ struct MenuBarPanel: View {
             Spacer()
             Text(value).monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+                .animation(readingMotion, value: value)
         }
         .frame(height: 22)
     }
