@@ -998,8 +998,8 @@ static void AppendPoints(NSMutableData *d, const HistPoint *ring, int start, int
     t.arguments = a;
     // 省空间的分配方式只给常驻进程用；界面进程要流畅的动画，用默认方式
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    if (env[@"MACPULSE_AGENT_REEXEC"]) [env removeObjectForKey:@"MallocSpaceEfficient"];
-    [env removeObjectForKey:@"MACPULSE_AGENT_REEXEC"];
+    if (env[@"MACPULSE_AGENT_SPACE"]) [env removeObjectForKey:@"MallocSpaceEfficient"];
+    [env removeObjectForKey:@"MACPULSE_AGENT_SPACE"];
     t.environment = env;
     NSPipe *pipe = [NSPipe pipe];
     t.standardInput = pipe;
@@ -1443,20 +1443,8 @@ static BOOL AcquireSingleInstanceLock(NSString *cacheDir, int waitMs) {
 }
 
 int main(int argc, const char *argv[]) {
-    // 让系统的内存分配器用省空间的方式（MallocSpaceEfficient）：常驻进程大部分时间在睡觉，
-    // 不在乎分配快慢；实测常驻时占用从约 16 MB 降到约 11 MB。这个开关只在进程启动时读一次，
-    // 所以没开时设好再把自己重新执行一遍（同一个进程号，在 NSApplication 起来之前，LaunchServices 不受影响）。
-    if (!getenv("MallocSpaceEfficient") && !getenv("MACPULSE_AGENT_REEXEC")) {
-        char path[PATH_MAX];
-        uint32_t size = sizeof(path);
-        if (_NSGetExecutablePath(path, &size) == 0) {
-            setenv("MallocSpaceEfficient", "1", 1);
-            setenv("MACPULSE_AGENT_REEXEC", "1", 1);
-            execv(path, (char *const *)argv);
-            // 执行失败就照常运行
-            unsetenv("MallocSpaceEfficient");
-        }
-    }
+    // 省空间的内存分配方式（MallocSpaceEfficient）由 Info.plist 的 LSEnvironment 在启动时给（见 build_app.sh）。
+    // 不能在这里设好再 execv 自己一遍：换了程序映像以后，系统不再显示这个进程的菜单栏图标（macOS 26/27 实测）。
     @autoreleasepool {
         // 只允许一个 agent（例如有人在已经开着时又直接运行了 Contents/MacOS/MacPulse）：拿不到锁就请正在跑的那个
         // 打开主窗口，自己什么文件都不碰就退出。界面把 agent 拉回来（--adopt-ui）时旧的刚退出，锁可能晚一点才放开，多等一会儿。

@@ -787,6 +787,9 @@ final class AgentBridge {
         task.arguments = ["--adopt-ui", "\(getpid())"]
         var env = ProcessInfo.processInfo.environment
         env["MACPULSE_NO_INITIAL_WINDOW"] = "1"
+        // 直接运行不经过 LaunchServices，拿不到 Info.plist 的 LSEnvironment：照样给 agent 省空间的分配方式
+        env["MallocSpaceEfficient"] = "1"
+        env["MACPULSE_AGENT_SPACE"] = "1"
         task.environment = env
         let pipe = Pipe()
         task.standardInput = pipe

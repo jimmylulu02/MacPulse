@@ -195,6 +195,10 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSEnvironment</key><dict>
+    <key>MallocSpaceEfficient</key><string>1</string>
+    <key>MACPULSE_AGENT_SPACE</key><string>1</string>
+  </dict>
   <key>NSHumanReadableCopyright</key><string>Personal use.</string>
 </dict>
 </plist>

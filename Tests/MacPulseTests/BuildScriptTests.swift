@@ -85,3 +85,21 @@ private func position(of needle: String, in text: String) -> String.Index? {
     #expect(script.contains("CORE_SOURCES+=(\"$ROOT/$f\")") && script.contains("\"$ROOT/Agent/MacPulseAgent.m\""))
     #expect(script.contains("bash \"$ROOT/scripts/check_no_drill.sh\" \"$BIN\""))
 }
+
+/// agent 不能 execv 自己（换了程序映像后系统不再显示它的菜单栏图标）：省空间的分配方式由 Info.plist 的 LSEnvironment 给，
+/// 界面把 agent 拉回来时也带上；拉起界面时去掉，界面用默认方式。
+@Test func agentGetsSpaceEfficientMallocWithoutReexec() throws {
+    let script = try buildScript()
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let agent = try String(contentsOf: root.appendingPathComponent("Agent/MacPulseAgent.m"), encoding: .utf8)
+    let link = try String(contentsOf: root.appendingPathComponent("Sources/MacPulse/Support/AgentLink.swift"), encoding: .utf8)
+    #expect(!agent.contains("execv(") && !agent.contains("execve(") && !agent.contains("posix_spawn"))
+    #expect(script.contains("<key>LSEnvironment</key>"))
+    #expect(script.contains("<key>MallocSpaceEfficient</key><string>1</string>"))
+    #expect(script.contains("<key>MACPULSE_AGENT_SPACE</key><string>1</string>"))
+    #expect(agent.contains("if (env[@\"MACPULSE_AGENT_SPACE\"]) [env removeObjectForKey:@\"MallocSpaceEfficient\"];"))
+    #expect(agent.contains("[env removeObjectForKey:@\"MACPULSE_AGENT_SPACE\"];"))
+    #expect(link.contains("env[\"MallocSpaceEfficient\"] = \"1\""))
+    // 没有这个标记，拉回来的 agent 再拉起界面时就去不掉 MallocSpaceEfficient
+    #expect(link.contains("env[\"MACPULSE_AGENT_SPACE\"] = \"1\""))
+}
