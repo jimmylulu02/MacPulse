@@ -42,6 +42,11 @@ struct MacPulseApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// 在任何窗口画出来之前给字形缓存定上限（见 GlyphCache）。
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        GlyphCache.applyLimit()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in AppModel.shared.start() }
     }

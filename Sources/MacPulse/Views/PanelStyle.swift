@@ -38,13 +38,29 @@ enum PanelMotion {
     }
 }
 
+private struct LiveReadingsKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// 读数所在的窗口（主窗口、菜单栏面板）现在看不看得见。
+    /// 关上、最小化、被完全挡住时为 false：读数直接换成新值，不做滚动和渐变。
+    /// SwiftUI 不会销毁关上的窗口，里面的数字照样每次都逐帧在 CPU 上画；滚动时每一帧字形的大小、模糊都不同，
+    /// 系统的字形缓存会越攒越多（一直开着能到两三百 MB）。看得见时的动画和以前一模一样。
+    var liveReadings: Bool {
+        get { self[LiveReadingsKey.self] }
+        set { self[LiveReadingsKey.self] = newValue }
+    }
+}
+
 /// 主窗口和面板共用的读数动效：显示出来的值（文字）变了才动，没变不做动画，省 CPU。
 struct ValueMotion<V: Equatable>: ViewModifier {
     let value: V
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.liveReadings) private var live
 
     func body(content: Content) -> some View {
-        content.animation(PanelMotion.value(reduceMotion: reduceMotion), value: value)
+        content.animation(PanelMotion.value(reduceMotion: reduceMotion || !live), value: value)
     }
 }
 
@@ -62,11 +78,14 @@ struct RollingNumber: ViewModifier {
     let text: String
     let value: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.liveReadings) private var live
 
     func body(content: Content) -> some View {
+        // 窗口看不见时和「减弱动态效果」一样直接换
+        let still = reduceMotion || !live
         content
-            .contentTransition(Self.transition(for: text, value: value, reduceMotion: reduceMotion))
-            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: text)
+            .contentTransition(Self.transition(for: text, value: value, reduceMotion: still))
+            .animation(PanelMotion.value(reduceMotion: still), value: text)
     }
 
     /// 带数字的文字按位滚动；不带数字的文字（「正常」「偏高」）只淡入淡出；减弱动态效果时直接换。

@@ -136,9 +136,27 @@ final class AppModel {
     enum PanelPage { case status, ai, speed }
     var panelPage: PanelPage = .status
 
-    /// 主窗口、菜单栏面板是否打开。决定采样频率和要不要取进程列表。
+    /// 主窗口、菜单栏面板是否真的看得见（关上、最小化、被别的窗口完全挡住、切到别的桌面都算看不见）。
+    /// 决定采样频率、要不要取进程列表，以及读数变化要不要做动画。
     var mainWindowVisible = false
     var panelVisible = false
+
+    /// 有没有看得见的窗口或面板在显示实时读数。
+    var showsLiveReadings: Bool { mainWindowVisible || panelVisible }
+
+    /// 主窗口变得看得见时立即采样一次（不用等下一个周期）；状态没变时什么都不做，不会连着采两次。
+    func setMainWindowVisible(_ visible: Bool) {
+        guard visible != mainWindowVisible else { return }
+        mainWindowVisible = visible
+        if visible { Task { await sampleNow() } }
+    }
+
+    /// 菜单栏面板同上。
+    func setPanelVisible(_ visible: Bool) {
+        guard visible != panelVisible else { return }
+        panelVisible = visible
+        if visible { Task { await sampleNow() } }
+    }
 
     private var loop: Task<Void, Never>?
     private var lastSample = Date.distantPast

@@ -29,11 +29,11 @@ struct MainView: View {
             detail(for: model.selection ?? .overview)
                 .navigationTitle((model.selection ?? .overview).title)
         }
-        .onAppear {
-            model.mainWindowVisible = true
-            Task { await model.sampleNow() }
-        }
-        .onDisappear { model.mainWindowVisible = false }
+        .onAppear { model.setMainWindowVisible(true) }
+        .onDisappear { model.setMainWindowVisible(false) }
+        // 最小化、被挡住、切到别的桌面时也算看不见：放慢采样，读数换了也不做动画
+        .onWindowVisibilityChange { model.setMainWindowVisible($0) }
+        .environment(\.liveReadings, model.mainWindowVisible)
         .onChange(of: model.selection) { _, _ in
             Task { await model.sampleNow() }
         }
@@ -82,6 +82,7 @@ struct OverviewView: View {
     @Environment(\.appAccent) private var accent
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.liveReadings) private var live
 
     var body: some View {
         ScrollView {
@@ -170,7 +171,7 @@ struct OverviewView: View {
             }
             .foregroundStyle(n == 0 ? Tone.ok.color : Tone.warning.color)
             // 图标和颜色一起变（绿 ↔ 橙）
-            .animation(PanelMotion.value(reduceMotion: reduceMotion), value: n == 0)
+            .animation(PanelMotion.value(reduceMotion: reduceMotion || !live), value: n == 0)
             .fontWeight(.medium)
             .transition(.opacity)
         }
